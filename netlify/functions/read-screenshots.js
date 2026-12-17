@@ -6,9 +6,27 @@ export async function handler(event) {
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
   };
 
-  if (event.httpMethod === 'OPTIONS') return { statusCode: 204, headers, body: '' };
+  if (event.httpMethod === 'OPTIONS') {
+    return { statusCode: 204, headers, body: '' };
+  }
+
   if (event.httpMethod !== 'POST') {
-    return { statusCode: 405, headers, body: JSON.stringify({ error: 'Method not allowed' }) };
+    return {
+      statusCode: 405,
+      headers,
+      body: JSON.stringify({ error: 'Method not allowed' }),
+    };
+  }
+
+  const apiKey = process.env.ANTHROPIC_API_KEY;
+  if (!apiKey) {
+    return {
+      statusCode: 500,
+      headers,
+      body: JSON.stringify({
+        error: 'ANTHROPIC_API_KEY belum diatur di Environment variables Netlify.',
+      }),
+    };
   }
 
   try {
@@ -16,51 +34,98 @@ export async function handler(event) {
     const screenshots = Array.isArray(body.screenshots) ? body.screenshots : [];
 
     if (screenshots.length === 0) {
-      return { statusCode: 400, headers, body: JSON.stringify({ error: 'Tidak ada screenshot yang dikirim.' }) };
-    }
-
-    const apiKey = process.env.ANTHROPIC_API_KEY;
-    if (!apiKey) {
       return {
         statusCode: 400,
         headers,
-        body: JSON.stringify({
-          error: 'ANTHROPIC_API_KEY belum diatur di Environment Variables Netlify.',
-        }),
+        body: JSON.stringify({ error: 'Tidak ada screenshot yang dikirim.' }),
       };
     }
 
-    const contentBlocks = [];
-    const periodOrder = screenshots.map((s) => s.period);
+    const allowedMediaTypes = new Set([
+      'image/png',
+      'image/jpeg',
+      'image/webp',
+      'image/gif',
+    ]);
 
-    screenshots.forEach((shot) => {
+    const contentBlocks = [];
+
+    for (let i = 0; i < screenshots.length; i++) {
+      const item = screenshots[i];
+      const rawData = typeof item === 'string' ? item : item?.data || item?.base64 || item?.image || '';
+      const explicitMime = typeof item === 'object' && item?.mimeType ? item.mimeType : '';
+
+      let mediaType = explicitMime;
+      let base64Data = rawData;
+
+      const dataUrlMatch = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s.exec(rawData);
+      if (dataUrlMatch) {
+        mediaType = mediaType || dataUrlMatch[1];
+        base64Data = dataUrlMatch[2];
+      }
+
+      base64Data = (base64Data || '').replace(/\s+/g, '');
+
+      if (!base64Data || !allowedMediaTypes.has(mediaType)) {
+        return {
+          statusCode: 400,
+          headers,
+          body: JSON.stringify({
+            error: `Format atau data gambar pada screenshot ke-${i + 1} tidak valid.`,
+          }),
+        };
+      }
+
       contentBlocks.push({
         type: 'text',
-        text: `Screenshot untuk periode key "${shot.period}":`,
+        text: `Screenshot ke-${i + 1}:`,
       });
+
       contentBlocks.push({
         type: 'image',
         source: {
           type: 'base64',
-          media_type: shot.mediaType || 'image/png',
-          data: shot.base64,
+          media_type: mediaType,
+          data: base64Data,
         },
       });
-    });
+    }
 
     contentBlocks.push({
       type: 'text',
-      text: `Ekstrak angka metrik iklan Shopee dari setiap screenshot di atas ke dalam JSON murni tanpa markdown/backtick dengan struktur:
-{
-  "p1": { "spend": "", "omzet": "", "roas": "", "clicks": "", "orders": "" },
-  "p2": { "spend": "", "omzet": "", "roas": "", "clicks": "", "orders": "" },
-  "p3": { "spend": "", "omzet": "", "roas": "", "clicks": "", "orders": "" },
-  "p4": { "spend": "", "omzet": "", "roas": "", "clicks": "", "orders": "" }
-}
-Isi hanya key periode yang dilampirkan (${periodOrder.join(', ')}). Gunakan angka polos (tanpa "Rp" atau titik ribuan, gunakan titik desimal untuk ROAS). Jika angka tidak terlihat, biarkan kosong "".`,
+      text: [
+        'Baca seluruh screenshot performa iklan Shopee di atas dengan teliti.',
+        'Kembalikan HANYA JSON valid tanpa markdown fence (tanpa ```json) dengan struktur:',
+        '{',
+        '  "summary": {',
+        '    "impressions": number | null,',
+        '    "clicks": number | null,',
+        '    "ctr": number | null,',
+        '    "conversions": number | null,',
+        '    "cost": number | null,',
+        '    "gmv": number | null,',
+        '    "roas": number | null',
+        '  },',
+        '  "items": [',
+        '    {',
+        '      "screenshotIndex": 1,',
+        '      "campaignName": string | null,',
+        '      "impressions": number | null,',
+        '      "clicks": number | null,',
+        '      "ctr": number | null,',
+        '      "conversions": number | null,',
+        '      "cost": number | null,',
+        '      "gmv": number | null,',
+        '      "roas": number | null,',
+        '      "notes": string',
+        '    }',
+        '  ]',
+        '}',
+        'Jika suatu angka tidak terlihat jelas atau tidak ada di gambar, isi null. Jangan mengarang angka.',
+      ].join('\n'),
     });
 
-    const aiRes = await fetch('https://api.anthropic.com/v1/messages', {
+    const response = await fetch('[https://api.anthropic.com/v1/messages](https://api.anthropic.com/v1/messages)', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -69,36 +134,63 @@ Isi hanya key periode yang dilampirkan (${periodOrder.join(', ')}). Gunakan angk
       },
       body: JSON.stringify({
         model: 'claude-sonnet-4-20250514',
-        max_tokens: 1000,
-        messages: [{ role: 'user', content: contentBlocks }],
+        max_tokens: 2048,
+        messages: [
+          {
+            role: 'user',
+            content: contentBlocks,
+          },
+        ],
       }),
     });
 
-    const aiJson = await aiRes.json();
-    if (!aiRes.ok) {
-      throw new Error(aiJson.error?.message || 'Gagal memproses gambar di AI');
+    const apiData = await response.json();
+
+    if (!response.ok) {
+      return {
+        statusCode: response.status,
+        headers,
+        body: JSON.stringify({
+          error: apiData?.error?.message || 'Gagal memanggil Anthropic API.',
+          details: apiData,
+        }),
+      };
     }
 
-    const rawText = (aiJson.content || [])
-      .map((c) => (c.type === 'text' ? c.text : ''))
-      .join('')
-      .trim()
-      .replace(/^```json\s*/i, '')
-      .replace(/^```\s*/i, '')
-      .replace(/\s*```$/i, '');
+    const rawText = (apiData.content || [])
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text)
+      .join('\n')
+      .trim();
 
-    const parsed = JSON.parse(rawText);
+    const cleanedText = rawText
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+
+    let parsedResult = null;
+    try {
+      parsedResult = JSON.parse(cleanedText);
+    } catch {
+      parsedResult = { rawText };
+    }
 
     return {
       statusCode: 200,
       headers,
-      body: JSON.stringify({ ok: true, results: parsed }),
+      body: JSON.stringify({
+        ok: true,
+        count: screenshots.length,
+        data: parsedResult,
+      }),
     };
   } catch (err) {
     return {
       statusCode: 500,
       headers,
-      body: JSON.stringify({ error: 'Gagal membaca screenshot.', detail: err.message }),
+      body: JSON.stringify({
+        error: err?.message || 'Terjadi kesalahan internal saat memproses screenshot.',
+      }),
     };
   }
 }
