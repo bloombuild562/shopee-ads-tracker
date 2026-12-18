@@ -46,7 +46,18 @@ export async function handler(event) {
       };
     }
 
-    const store = getStore(USERS_STORE);
+    const siteID =
+  process.env.NETLIFY_SITE_ID ||
+  process.env.SITE_ID ||
+  process.env.NETLIFY_BLOBS_SITE_ID;
+const token =
+  process.env.NETLIFY_API_TOKEN ||
+  process.env.NETLIFY_BLOBS_TOKEN;
+
+const store =
+  siteID && token
+    ? getStore({ name: USERS_STORE, siteID, token })
+    : getStore(USERS_STORE);
     const existing = await store.get(username, { type: 'json' });
 
     if (action === 'register') {
