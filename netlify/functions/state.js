@@ -1,4 +1,4 @@
-import { getStore } from '@netlify/blobs';
+import { getBlobsStore } from './_blobs.js';
 
 const STATE_STORE = 'ads-tracker-store-state';
 
@@ -26,7 +26,7 @@ export async function handler(event) {
     };
   }
 
-  const store = getStore(STATE_STORE);
+  const store = getBlobsStore(STATE_STORE);
   const key = `store-${username}`;
 
   try {
