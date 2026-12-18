@@ -1,8 +1,7 @@
-import { getStore } from '@netlify/blobs';
 import crypto from 'crypto';
+import { getBlobsStore } from './_blobs.js';
 
 const USERS_STORE = 'shopee-store-users';
-const DEFAULT_SITE_ID = '65232e1d-fdfb-4c14-ac96-42b0cc2a023e';
 
 function hashPassword(password, salt) {
   return crypto.scryptSync(password, salt, 64).toString('hex');
@@ -47,27 +46,7 @@ export async function handler(event) {
       };
     }
 
-    const siteID =
-      process.env.NETLIFY_SITE_ID ||
-      process.env.SITE_ID ||
-      process.env.NETLIFY_BLOBS_SITE_ID ||
-      DEFAULT_SITE_ID;
-    const token =
-      process.env.NETLIFY_API_TOKEN ||
-      process.env.NETLIFY_BLOBS_TOKEN;
-
-    if (!token) {
-      return {
-        statusCode: 500,
-        headers,
-        body: JSON.stringify({
-          error: 'Terjadi kesalahan server.',
-          detail: 'Token Netlify Blobs belum terbaca di runtime (NETLIFY_API_TOKEN kosong).',
-        }),
-      };
-    }
-
-    const store = getStore({ name: USERS_STORE, siteID, token });
+    const store = getBlobsStore(USERS_STORE);
     const existing = await store.get(username, { type: 'json' });
 
     if (action === 'register') {
