@@ -1,543 +1,936 @@
-const SESSION_KEY = 'shopee_ads_active_store_session';
+const DEFAULT_SETTINGS = {
+  learningMinDays: 7,
+  learningMaxDays: 14,
+  roasStablePct: 20,
+  afterEvalDays: 7,
+  salesGrowthTargetPct: 10,
+  roasDropTolerancePct: 15,
+  accelTargetDropPct: 30,
+};
 
 const PERIOD_DEFS = [
-  { key: 'p1', title: '[1] Sebelum Transisi', sub: '7 hari sebelum tgl perubahan' },
-  { key: 'p2', title: '[2] Hari Transisi', sub: 'Hari perubahan setting' },
-  { key: 'p3', title: '[3] Fase Learning', sub: '7 hari setelah transisi' },
-  { key: 'p4', title: '[4] Setelah Learning', sub: '7 hari evaluasi performa' },
+  { key: "before", label: "1 Sebelum transisi", days: 7 },
+  { key: "transition", label: "2 Hari transisi", days: 1 },
+  { key: "learning", label: "3 Fase learning", days: 7 },
+  { key: "after", label: "4 Setelah fase learning", days: 7 },
 ];
 
-const METRIC_FIELDS = [
-  { key: 'spend', label: 'Biaya Iklan (Rp)' },
-  { key: 'omzet', label: 'Penjualan / Omzet (Rp)' },
-  { key: 'roas', label: 'ROAS' },
-  { key: 'clicks', label: 'Klik' },
-  { key: 'orders', label: 'Pesanan / Konversi' },
+const HEALTH_ASPECTS = [
+  "Kondisi stok",
+  "Harga produk",
+  "Tampilan produk",
+  "Promo berjalan",
+  "Kesehatan toko",
+  "Performa chat",
+  "Livestream",
+  "Upload Shopee Video",
+  "Aktivitas AMS",
 ];
 
-let activeSession = null;
-let storeState = createDefaultState();
-let selectedProductId = null;
-let screenshotPreviews = {};
+const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png"];
 
-function createDefaultState() {
-  const p1 = { id: 'prod-1', name: 'Produk 1', date: '', oldRoas: '', newRoas: '', accel: 'Off', budgetBefore: '', budgetAfter: '' };
+function createEmptyPeriod() {
   return {
-    products: [p1],
-    metricsByProduct: {
-      'prod-1': {
-        p1: { spend: '', omzet: '', roas: '', clicks: '', orders: '' },
-        p2: { spend: '', omzet: '', roas: '', clicks: '', orders: '' },
-        p3: { spend: '', omzet: '', roas: '', clicks: '', orders: '' },
-        p4: { spend: '', omzet: '', roas: '', clicks: '', orders: '' },
-      },
+    startDate: "",
+    endDate: "",
+    cost: "",
+    impressions: "",
+    clicks: "",
+    sold: "",
+    revenue: "",
+    imageData: "",
+    imageName: "",
+    ocrNote: "",
+  };
+}
+
+function createEmptyProduct(index = 1) {
+  return {
+    id: `prod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    name: `Produk ${index}`,
+    changeDate: "",
+    oldRoas: "",
+    newRoas: "",
+    acceleration: "Off",
+    modalBeforeMode: "amount",
+    modalBeforeAmount: "",
+    modalAfterMode: "amount",
+    modalAfterAmount: "",
+    periods: {
+      before: createEmptyPeriod(),
+      transition: createEmptyPeriod(),
+      learning: createEmptyPeriod(),
+      after: createEmptyPeriod(),
     },
   };
 }
 
-function getLocalStorageKey() {
-  return `shopee_ads_state_${activeSession?.username || 'guest'}`;
+function createDefaultHealth() {
+  const map = {};
+  HEALTH_ASPECTS.forEach((aspect) => {
+    map[aspect] = { status: "Belum dicek", note: "" };
+  });
+  return map;
 }
 
-function setSyncStatus(text, isAlert = false) {
-  const el = document.getElementById('syncBadge');
-  if (!el) return;
-  el.textContent = text;
-  el.className = isAlert ? 'pill pill-pink' : 'pill pill-green';
+function createStore(id, name = "Toko tanpa nama") {
+  return {
+    id,
+    name,
+    periodLabel: "",
+    settings: { ...DEFAULT_SETTINGS },
+    products: [],
+    logs: "",
+    health: createDefaultHealth(),
+    lastDiagnosis: "",
+  };
 }
 
-function saveLocal() {
-  if (!activeSession) return;
-  localStorage.setItem(getLocalStorageKey(), JSON.stringify(storeState));
+function createInitialAccountState() {
+  const firstId = `store_${Date.now()}`;
+  return {
+    activeStoreId: firstId,
+    activeProductId: "",
+    stores: {
+      [firstId]: createStore(firstId, "Toko tanpa nama"),
+    },
+  };
 }
 
-function loadLocal() {
-  if (!activeSession) return null;
-  try {
-    const raw = localStorage.getItem(getLocalStorageKey());
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
+let session = {
+  username: "",
+  token: "",
+  state: createInitialAccountState(),
+  pendingDeleteStore: false,
+  saveTimer: null,
+};
 
-async function syncCloudLoad() {
-  if (!activeSession) return;
-  setSyncStatus('Memuat cloud...');
-  try {
-    const res = await fetch('/.netlify/functions/state', {
-      method: 'GET',
-      headers: { 'X-Store-Username': activeSession.username },
-    });
-    if (!res.ok) throw new Error('Gagal load cloud');
-    const json = await res.json();
-    if (json.data && Array.isArray(json.data.products) && json.data.products.length > 0) {
-      storeState = {
-        products: json.data.products,
-        metricsByProduct: json.data.metricsByProduct || {},
+const el = (id) => document.getElementById(id);
+
+function normalizeStore(raw, idFallback) {
+  const base = createStore(idFallback, raw?.name || "Toko tanpa nama");
+  const mergedSettings = { ...DEFAULT_SETTINGS, ...(raw?.settings || {}) };
+  const products = Array.isArray(raw?.products)
+    ? raw.products.map((p, i) => ({
+        ...createEmptyProduct(i + 1),
+        ...p,
+        periods: {
+          before: { ...createEmptyPeriod(), ...(p?.periods?.before || {}) },
+          transition: { ...createEmptyPeriod(), ...(p?.periods?.transition || {}) },
+          learning: { ...createEmptyPeriod(), ...(p?.periods?.learning || {}) },
+          after: { ...createEmptyPeriod(), ...(p?.periods?.after || {}) },
+        },
+      }))
+    : [];
+
+  const health = createDefaultHealth();
+  HEALTH_ASPECTS.forEach((aspect) => {
+    if (raw?.health?.[aspect]) {
+      health[aspect] = {
+        status: raw.health[aspect].status || "Belum dicek",
+        note: raw.health[aspect].note || "",
       };
-      saveLocal();
     }
-    setSyncStatus('Cloud tersinkron');
-  } catch {
-    setSyncStatus('Mode lokal', true);
-  }
+  });
+
+  return {
+    ...base,
+    ...raw,
+    id: idFallback,
+    name: raw?.name ?? "Toko tanpa nama",
+    periodLabel: raw?.periodLabel ?? "",
+    settings: mergedSettings,
+    products,
+    logs: raw?.logs ?? "",
+    health,
+    lastDiagnosis: raw?.lastDiagnosis ?? "",
+  };
 }
 
-async function syncCloudSave() {
-  if (!activeSession) return;
-  saveLocal();
-  setSyncStatus('Menyimpan...');
-  try {
-    const res = await fetch('/.netlify/functions/state', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Store-Username': activeSession.username,
-      },
-      body: JSON.stringify(storeState),
-    });
-    if (!res.ok) throw new Error('Gagal simpan cloud');
-    setSyncStatus('Tersimpan cloud');
-  } catch {
-    setSyncStatus('Tersimpan lokal', true);
+function normalizeAccountState(raw) {
+  if (!raw || typeof raw !== "object" || !raw.stores || typeof raw.stores !== "object") {
+    return createInitialAccountState();
   }
+  const stores = {};
+  Object.entries(raw.stores).forEach(([id, store]) => {
+    stores[id] = normalizeStore(store, id);
+  });
+  const ids = Object.keys(stores);
+  if (!ids.length) return createInitialAccountState();
+  const activeStoreId = stores[raw.activeStoreId] ? raw.activeStoreId : ids[0];
+  const activeStore = stores[activeStoreId];
+  const activeProductId = activeStore.products.some((p) => p.id === raw.activeProductId)
+    ? raw.activeProductId
+    : activeStore.products[0]?.id || "";
+  return { activeStoreId, activeProductId, stores };
 }
 
-function ensureProductMetrics(prodId) {
-  if (!storeState.metricsByProduct) storeState.metricsByProduct = {};
-  if (!storeState.metricsByProduct[prodId]) {
-    storeState.metricsByProduct[prodId] = {
-      p1: { spend: '', omzet: '', roas: '', clicks: '', orders: '' },
-      p2: { spend: '', omzet: '', roas: '', clicks: '', orders: '' },
-      p3: { spend: '', omzet: '', roas: '', clicks: '', orders: '' },
-      p4: { spend: '', omzet: '', roas: '', clicks: '', orders: '' },
-    };
-  }
-  return storeState.metricsByProduct[prodId];
+function getActiveStore() {
+  const s = session.state;
+  return s.stores[s.activeStoreId];
 }
 
+function getActiveProduct() {
+  const store = getActiveStore();
+  if (!store || !store.products.length) return null;
+  return store.products.find((p) => p.id === session.state.activeProductId) || store.products[0];
+}
+
+// --- AUTH & BACKEND STATE ---
+async function handleAuth(mode, username, password) {
+  const res = await fetch("/.netlify/functions/auth", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: mode, username, password }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.message || data.error || `Gagal ${mode} (${res.status})`);
+  return data;
+}
+
+async function loadRemoteState() {
+  el("storageStatus").textContent = "Memuat data toko...";
+  const res = await fetch("/.netlify/functions/state", {
+    method: "GET",
+    headers: {
+      Authorization: session.token ? `Bearer ${session.token}` : "",
+      "x-pic-username": session.username,
+    },
+  });
+  if (res.status === 401) {
+    el("storageStatus").textContent = "401: Cek proteksi akses Netlify";
+    return;
+  }
+  if (!res.ok) {
+    el("storageStatus").textContent = "Gagal memuat (pakai lokal)";
+    return;
+  }
+  const data = await res.json().catch(() => ({}));
+  const payload = data.state || data;
+  session.state = normalizeAccountState(payload);
+  el("storageStatus").textContent = "Tersimpan di Blobs";
+}
+
+function scheduleSaveState() {
+  localStorage.setItem(`ads_tracker_backup_${session.username}`, JSON.stringify(session.state));
+  clearTimeout(session.saveTimer);
+  session.saveTimer = setTimeout(async () => {
+    try {
+      el("storageStatus").textContent = "Menyimpan...";
+      const res = await fetch("/.netlify/functions/state", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: session.token ? `Bearer ${session.token}` : "",
+          "x-pic-username": session.username,
+        },
+        body: JSON.stringify({ username: session.username, state: session.state }),
+      });
+      if (res.status === 401) {
+        el("storageStatus").textContent = "401: Proteksi edge aktif";
+        return;
+      }
+      el("storageStatus").textContent = res.ok ? "Tersimpan di Blobs" : "Gagal simpan server";
+    } catch {
+      el("storageStatus").textContent = "Offline (backup lokal)";
+    }
+  }, 500);
+}
+
+// --- RENDER ---
 function renderAll() {
-  if (!storeState.products || storeState.products.length === 0) {
-    storeState = createDefaultState();
-  }
-  if (!selectedProductId || !storeState.products.some((p) => p.id === selectedProductId)) {
-    selectedProductId = storeState.products[0].id;
-  }
+  const store = getActiveStore();
+  if (!store) return;
+
+  renderStoreSelectors();
+  el("storeNameInput").value = store.name;
+  el("storePeriodInput").value = store.periodLabel;
+
+  // B. Pengaturan umum (khusus toko aktif)
+  el("setLearningMin").value = store.settings.learningMinDays;
+  el("setLearningMax").value = store.settings.learningMaxDays;
+  el("setRoasStable").value = store.settings.roasStablePct;
+  el("setAfterDays").value = store.settings.afterEvalDays;
+  el("setSalesGrowthTarget").value = store.settings.salesGrowthTargetPct;
+  el("setRoasDropTolerance").value = store.settings.roasDropTolerancePct;
+  el("setAccelDrop").value = store.settings.accelTargetDropPct;
+
   renderProductsTable();
-  renderProductSelector();
-  renderPeriodsGrid();
-  renderDiagnosis();
+  renderPerformanceSection();
+  renderResultsTable();
+  el("logsTextarea").value = store.logs || "";
+  renderHealthTab();
+  el("diagOutput").textContent = store.lastDiagnosis || 'Klik "Buat diagnosa" untuk menghasilkan ringkasan.';
+  renderMissingList();
+}
+
+function renderStoreSelectors() {
+  const stores = Object.values(session.state.stores);
+  const optionsHtml = stores
+    .map((s) => `<option value="${s.id}" ${s.id === session.state.activeStoreId ? "selected" : ""}>${escapeHtml(s.name || "Toko tanpa nama")}</option>`)
+    .join("");
+  el("storeSelect").innerHTML = optionsHtml;
+  el("headerStoreSelect").innerHTML = optionsHtml;
 }
 
 function renderProductsTable() {
-  const tbody = document.getElementById('productTableBody');
-  tbody.innerHTML = '';
+  const store = getActiveStore();
+  const tbody = el("productsTbody");
+  if (!store.products.length) {
+    tbody.innerHTML = `<tr><td colspan="8" class="muted">Belum ada produk. Klik "+ Tambah baris" atau "Isi data contoh".</td></tr>`;
+    return;
+  }
 
-  storeState.products.forEach((prod, idx) => {
-    ensureProductMetrics(prod.id);
-    const tr = document.createElement('tr');
-    tr.innerHTML = `
-      <td><input type="text" class="table-input" data-idx="${idx}" data-field="name" value="${escapeAttr(prod.name)}" /></td>
-      <td><input type="date" class="table-input" data-idx="${idx}" data-field="date" value="${escapeAttr(prod.date)}" /></td>
-      <td><input type="text" class="table-input" data-idx="${idx}" data-field="oldRoas" placeholder="cth: 4.5" value="${escapeAttr(prod.oldRoas)}" /></td>
-      <td><input type="text" class="table-input" data-idx="${idx}" data-field="newRoas" placeholder="cth: 6.0" value="${escapeAttr(prod.newRoas)}" /></td>
-      <td>
-        <select class="table-input" data-idx="${idx}" data-field="accel">
-          <option value="Off" ${prod.accel === 'Off' ? 'selected' : ''}>Off</option>
-          <option value="On" ${prod.accel === 'On' ? 'selected' : ''}>On</option>
+  tbody.innerHTML = store.products
+    .map(
+      (p) => `
+      <tr data-pid="${p.id}">
+        <td><input type="text" class="p-name" value="${escapeAttr(p.name)}" placeholder="Huruf/angka" /></td>
+        <td><input type="date" class="p-date" value="${escapeAttr(p.changeDate)}" /></td>
+        <td><input type="number" step="0.1" class="p-old-roas" value="${escapeAttr(p.oldRoas)}" /></td>
+        <td><input type="number" step="0.1" class="p-new-roas" value="${escapeAttr(p.newRoas)}" /></td>
+        <td>
+          <select class="p-accel">
+            <option value="Off" ${p.acceleration === "Off" ? "selected" : ""}>Off</option>
+            <option value="On" ${p.acceleration === "On" ? "selected" : ""}>On</option>
+          </select>
+        </td>
+        <td>
+          <div class="modal-cell">
+            <select class="p-modal-before-mode">
+              <option value="amount" ${p.modalBeforeMode === "amount" ? "selected" : ""}>Nominal</option>
+              <option value="infinity" ${p.modalBeforeMode === "infinity" ? "selected" : ""}>Infinity</option>
+            </select>
+            <input type="number" class="p-modal-before-amt ${p.modalBeforeMode === "infinity" ? "hidden" : ""}" value="${escapeAttr(p.modalBeforeAmount)}" placeholder="Rp" />
+          </div>
+        </td>
+        <td>
+          <div class="modal-cell">
+            <select class="p-modal-after-mode">
+              <option value="amount" ${p.modalAfterMode === "amount" ? "selected" : ""}>Nominal</option>
+              <option value="infinity" ${p.modalAfterMode === "infinity" ? "selected" : ""}>Infinity</option>
+            </select>
+            <input type="number" class="p-modal-after-amt ${p.modalAfterMode === "infinity" ? "hidden" : ""}" value="${escapeAttr(p.modalAfterAmount)}" placeholder="Rp" />
+          </div>
+        </td>
+        <td><button type="button" class="btn danger small-btn p-delete">Hapus</button></td>
+      </tr>
+    `
+    )
+    .join("");
+}
+
+function renderPerformanceSection() {
+  const store = getActiveStore();
+  const select = el("perfProductSelect");
+  const grid = el("periodsGrid");
+
+  if (!store.products.length) {
+    select.innerHTML = `<option value="">-- Belum ada produk --</option>`;
+    grid.innerHTML = `<p class="muted">Tambahkan produk di bagian C terlebih dahulu.</p>`;
+    return;
+  }
+
+  const activeProd = getActiveProduct();
+  session.state.activeProductId = activeProd.id;
+  select.innerHTML = store.products
+    .map((p) => `<option value="${p.id}" ${p.id === activeProd.id ? "selected" : ""}>${escapeHtml(p.name)}</option>`)
+    .join("");
+
+  grid.innerHTML = PERIOD_DEFS.map((def) => {
+    const pd = activeProd.periods[def.key] || createEmptyPeriod();
+    return `
+      <div class="period-card" data-period="${def.key}">
+        <strong>${def.label}</strong>
+        <div class="grid-3">
+          <label>Mulai <input type="date" class="pd-start" value="${escapeAttr(pd.startDate)}" /></label>
+          <label>Akhir <input type="date" class="pd-end" value="${escapeAttr(pd.endDate)}" /></label>
+        </div>
+        <label>
+          Screenshot (JPG/JPEG/PNG)
+          <input type="file" class="pd-file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" />
+        </label>
+        ${pd.imageData ? `<img class="period-preview" src="${pd.imageData}" alt="Preview ${def.label}" />` : ""}
+        <div class="actions">
+          <button type="button" class="btn primary small-btn pd-generate">Generate</button>
+          ${pd.imageData ? `<button type="button" class="btn danger small-btn pd-clear-img">Hapus gambar</button>` : ""}
+        </div>
+        ${pd.ocrNote ? `<div class="muted small">${escapeHtml(pd.ocrNote)}</div>` : ""}
+        <label>Biaya Iklan <input type="number" class="pd-cost" value="${escapeAttr(pd.cost)}" /></label>
+        <label>Iklan Dilihat <input type="number" class="pd-imp" value="${escapeAttr(pd.impressions)}" /></label>
+        <label>Jumlah Klik <input type="number" class="pd-clicks" value="${escapeAttr(pd.clicks)}" /></label>
+        <label>Produk Terjual <input type="number" class="pd-sold" value="${escapeAttr(pd.sold)}" /></label>
+        <label>Penjualan (Rp) <input type="number" class="pd-rev" value="${escapeAttr(pd.revenue)}" /></label>
+      </div>
+    `;
+  }).join("");
+}
+
+function calcRoas(revenue, cost) {
+  const r = Number(revenue) || 0;
+  const c = Number(cost) || 0;
+  return c > 0 ? r / c : 0;
+}
+
+function renderResultsTable() {
+  const store = getActiveStore();
+  const tbody = el("resultsTbody");
+  const st = store.settings;
+
+  if (!store.products.length) {
+    tbody.innerHTML = `<tr><td colspan="12" class="muted">Belum ada data produk untuk dievaluasi.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = store.products
+    .map((p) => {
+      const b = p.periods.before;
+      const l = p.periods.learning;
+      const a = p.periods.after;
+
+      const roasBefore = calcRoas(b.revenue, b.cost);
+      const roasLearn = calcRoas(l.revenue, l.cost);
+      const roasAfter = calcRoas(a.revenue, a.cost);
+
+      const hasLearn = (Number(l.cost) || 0) > 0 || (Number(l.revenue) || 0) > 0;
+      const learningStatus = hasLearn
+        ? `Aktif (target ${st.learningMinDays}-${st.learningMaxDays} hr)`
+        : `Belum ada data learning (asumsi ${st.learningMinDays} hari)`;
+
+      const stableThreshold = st.roasStablePct / 100;
+      const isStable =
+        roasBefore > 0 && roasAfter > 0
+          ? Math.abs(roasAfter - roasBefore) / roasBefore <= stableThreshold
+            ? "Ya"
+            : "Tidak"
+          : "—";
+
+      const dropFactor =
+        p.acceleration === "On"
+          ? (100 - st.accelTargetDropPct) / 100
+          : (100 - st.roasDropTolerancePct) / 100;
+      const lowerBound = roasBefore > 0 ? (roasBefore * dropFactor).toFixed(2) : "—";
+
+      const salesPerDayBefore = ((Number(b.revenue) || 0) / 7).toFixed(0);
+      const salesPerDayAfter = ((Number(a.revenue) || 0) / Math.max(1, st.afterEvalDays)).toFixed(0);
+
+      const conclusion =
+        roasAfter === 0
+          ? "Lengkapi data After"
+          : roasAfter >= roasBefore * dropFactor
+          ? "Aman / Pertahankan"
+          : "Perlu evaluasi ROAS";
+
+      return `
+        <tr>
+          <td>${escapeHtml(p.name)}</td>
+          <td>${escapeHtml(p.changeDate || "—")}</td>
+          <td>${escapeHtml(learningStatus)}</td>
+          <td>${st.afterEvalDays}</td>
+          <td>${roasBefore ? roasBefore.toFixed(2) : "0"}</td>
+          <td>${roasLearn ? roasLearn.toFixed(2) : "0"}</td>
+          <td>${roasAfter ? roasAfter.toFixed(2) : "0"}</td>
+          <td>${isStable}</td>
+          <td>${lowerBound}</td>
+          <td>Rp ${Number(salesPerDayBefore).toLocaleString("id-ID")}</td>
+          <td>Rp ${Number(salesPerDayAfter).toLocaleString("id-ID")}</td>
+          <td>${escapeHtml(conclusion)}</td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+function renderHealthTab() {
+  const store = getActiveStore();
+  const counts = { Aman: 0, "Perlu perhatian": 0, Bermasalah: 0, "Belum dicek": 0 };
+  HEALTH_ASPECTS.forEach((aspect) => {
+    const status = store.health[aspect]?.status || "Belum dicek";
+    counts[status] = (counts[status] || 0) + 1;
+  });
+
+  el("healthSummary").innerHTML = Object.entries(counts)
+    .map(([k, v]) => `<span class="pill">${k}: ${v}</span>`)
+    .join("");
+
+  el("healthList").innerHTML = HEALTH_ASPECTS.map((aspect) => {
+    const item = store.health[aspect] || { status: "Belum dicek", note: "" };
+    return `
+      <div class="health-item" data-aspect="${escapeAttr(aspect)}">
+        <strong>${escapeHtml(aspect)}</strong>
+        <select class="hc-status">
+          ${["Belum dicek", "Aman", "Perlu perhatian", "Bermasalah"]
+            .map((s) => `<option value="${s}" ${item.status === s ? "selected" : ""}>${s}</option>`)
+            .join("")}
         </select>
-      </td>
-      <td><input type="text" class="table-input" data-idx="${idx}" data-field="budgetBefore" placeholder="cth: 100000" value="${escapeAttr(prod.budgetBefore)}" /></td>
-      <td><input type="text" class="table-input" data-idx="${idx}" data-field="budgetAfter" placeholder="cth: 200000" value="${escapeAttr(prod.budgetAfter)}" /></td>
-      <td><button type="button" class="btn-danger btn-del-prod" data-idx="${idx}">Hapus</button></td>
+        <input type="text" class="hc-note" value="${escapeAttr(item.note)}" placeholder="Catatan singkat..." />
+      </div>
     `;
-    tbody.appendChild(tr);
-  });
+  }).join("");
+}
 
-  tbody.querySelectorAll('.table-input').forEach((el) => {
-    el.addEventListener('input', (e) => {
-      const idx = Number(e.target.dataset.idx);
-      const field = e.target.dataset.field;
-      storeState.products[idx][field] = e.target.value;
-      saveLocal();
-      if (field === 'name') {
-        renderProductSelector();
-        renderDiagnosis();
+function renderMissingList() {
+  const store = getActiveStore();
+  const missing = [];
+  if (!store.name || store.name === "Toko tanpa nama") missing.push("Nama toko belum diisi/diubah.");
+  if (!store.products.length) missing.push("Belum ada produk di bagian C.");
+  store.products.forEach((p) => {
+    PERIOD_DEFS.forEach((d) => {
+      const pd = p.periods[d.key];
+      if (!pd || (!pd.cost && !pd.revenue)) {
+        missing.push(`Produk "${p.name}": data ${d.label} belum lengkap.`);
       }
     });
   });
+  HEALTH_ASPECTS.forEach((a) => {
+    if (store.health[a]?.status === "Belum dicek") {
+      missing.push(`Health Check "${a}" belum dicek.`);
+    }
+  });
+  el("missingList").innerHTML = missing.length
+    ? missing.map((m) => `<li>${escapeHtml(m)}</li>`).join("")
+    : `<li>Semua data utama sudah lengkap.</li>`;
+}
 
-  tbody.querySelectorAll('.btn-del-prod').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      const idx = Number(e.target.dataset.idx);
-      const removed = storeState.products[idx];
-      storeState.products.splice(idx, 1);
-      if (removed) delete storeState.metricsByProduct[removed.id];
-      renderAll();
-      saveLocal();
+// --- EVENTS ---
+function bindEvents() {
+  document.querySelectorAll("[data-auth-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-auth-tab]").forEach((b) => b.classList.toggle("active", b === btn));
+      const isLogin = btn.dataset.authTab === "login";
+      el("loginForm").classList.toggle("hidden", !isLogin);
+      el("registerForm").classList.toggle("hidden", isLogin);
+      el("authFeedback").textContent = "";
     });
   });
-}
 
-function renderProductSelector() {
-  const select = document.getElementById('selectedProductSelect');
-  select.innerHTML = '';
-  storeState.products.forEach((p) => {
-    const opt = document.createElement('option');
-    opt.value = p.id;
-    opt.textContent = p.name || '(Produk tanpa nama)';
-    if (p.id === selectedProductId) opt.selected = true;
-    select.appendChild(opt);
-  });
-}
-
-function renderPeriodsGrid() {
-  const grid = document.getElementById('periodsGrid');
-  grid.innerHTML = '';
-  const prodMetrics = ensureProductMetrics(selectedProductId);
-
-  PERIOD_DEFS.forEach((pDef) => {
-    const mData = prodMetrics[pDef.key] || {};
-    const card = document.createElement('div');
-    card.className = 'period-card';
-
-    const previewSrc = screenshotPreviews[pDef.key] || '';
-    const metricsHtml = METRIC_FIELDS.map(
-      (f) => `
-      <div class="period-field">
-        <label>${f.label}</label>
-        <input type="text" class="period-input" data-period="${pDef.key}" data-metric="${f.key}" value="${escapeAttr(mData[f.key] || '')}" />
-      </div>`
-    ).join('');
-
-    card.innerHTML = `
-      <div>
-        <h3 class="period-title">${pDef.title}</h3>
-        <p class="period-sub">${pDef.sub}</p>
-      </div>
-      <div class="period-field">
-        <label>Screenshot</label>
-        <input type="file" accept="image/*" class="period-file" data-period="${pDef.key}" />
-      </div>
-      ${previewSrc ? `<img src="${previewSrc}" alt="Preview ${pDef.title}" class="period-preview" />` : ''}
-      ${metricsHtml}
-    `;
-    grid.appendChild(card);
+  el("loginForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const username = el("loginUsername").value.trim();
+    const password = el("loginPassword").value;
+    try {
+      const data = await handleAuth("login", username, password);
+      enterApp(username, data.token || "");
+    } catch (err) {
+      el("authFeedback").textContent = err.message;
+    }
   });
 
-  grid.querySelectorAll('.period-file').forEach((input) => {
-    input.addEventListener('change', (e) => {
-      const pKey = e.target.dataset.period;
-      const file = e.target.files && e.target.files[0];
+  el("registerForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const username = el("regUsername").value.trim();
+    const password = el("regPassword").value;
+    try {
+      await handleAuth("register", username, password);
+      el("authFeedback").textContent = "Pendaftaran berhasil. Silakan login.";
+    } catch (err) {
+      el("authFeedback").textContent = err.message;
+    }
+  });
+
+  el("logoutBtn").addEventListener("click", () => {
+    session.username = "";
+    session.token = "";
+    el("appShell").classList.add("hidden");
+    el("authScreen").classList.remove("hidden");
+  });
+
+  document.querySelectorAll("[data-main-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-main-tab]").forEach((b) => b.classList.toggle("active", b === btn));
+      const tab = btn.dataset.mainTab;
+      el("tab-rekap").classList.toggle("hidden", tab !== "rekap");
+      el("tab-health").classList.toggle("hidden", tab !== "health");
+      el("tab-diagnosa").classList.toggle("hidden", tab !== "diagnosa");
+    });
+  });
+
+  // A. Toko
+  const onStoreSwitch = (storeId) => {
+    if (!session.state.stores[storeId]) return;
+    session.state.activeStoreId = storeId;
+    session.state.activeProductId = session.state.stores[storeId].products[0]?.id || "";
+    session.pendingDeleteStore = false;
+    el("deleteStoreBtn").textContent = "Hapus toko";
+    renderAll();
+    scheduleSaveState();
+  };
+  el("storeSelect").addEventListener("change", (e) => onStoreSwitch(e.target.value));
+  el("headerStoreSelect").addEventListener("change", (e) => onStoreSwitch(e.target.value));
+
+  el("addStoreBtn").addEventListener("click", () => {
+    const id = `store_${Date.now()}`;
+    session.state.stores[id] = createStore(id, "Toko tanpa nama");
+    session.state.activeStoreId = id;
+    session.state.activeProductId = "";
+    renderAll();
+    scheduleSaveState();
+  });
+
+  el("deleteStoreBtn").addEventListener("click", () => {
+    const ids = Object.keys(session.state.stores);
+    if (ids.length <= 1) return alert("Minimal harus ada 1 toko.");
+    if (!session.pendingDeleteStore) {
+      session.pendingDeleteStore = true;
+      el("deleteStoreBtn").textContent = "Yakin? Klik lagi";
+      return;
+    }
+    delete session.state.stores[session.state.activeStoreId];
+    session.state.activeStoreId = Object.keys(session.state.stores)[0];
+    session.pendingDeleteStore = false;
+    el("deleteStoreBtn").textContent = "Hapus toko";
+    renderAll();
+    scheduleSaveState();
+  });
+
+  el("storeNameInput").addEventListener("input", (e) => {
+    getActiveStore().name = e.target.value || "Toko tanpa nama";
+    renderStoreSelectors();
+    scheduleSaveState();
+  });
+
+  el("storePeriodInput").addEventListener("input", (e) => {
+    getActiveStore().periodLabel = e.target.value;
+    scheduleSaveState();
+  });
+
+  // B. Pengaturan umum
+  const settingsMap = [
+    ["setLearningMin", "learningMinDays"],
+    ["setLearningMax", "learningMaxDays"],
+    ["setRoasStable", "roasStablePct"],
+    ["setAfterDays", "afterEvalDays"],
+    ["setSalesGrowthTarget", "salesGrowthTargetPct"],
+    ["setRoasDropTolerance", "roasDropTolerancePct"],
+    ["setAccelDrop", "accelTargetDropPct"],
+  ];
+  settingsMap.forEach(([id, key]) => {
+    el(id).addEventListener("input", (e) => {
+      getActiveStore().settings[key] = Number(e.target.value) || 0;
+      renderResultsTable();
+      scheduleSaveState();
+    });
+  });
+
+  el("resetSettingsBtn").addEventListener("click", () => {
+    getActiveStore().settings = { ...DEFAULT_SETTINGS };
+    renderAll();
+    scheduleSaveState();
+  });
+
+  // C. Produk
+  el("addProductBtn").addEventListener("click", () => {
+    const store = getActiveStore();
+    const prod = createEmptyProduct(store.products.length + 1);
+    store.products.push(prod);
+    session.state.activeProductId = prod.id;
+    renderProductsTable();
+    renderPerformanceSection();
+    renderResultsTable();
+    scheduleSaveState();
+  });
+
+  el("fillSampleBtn").addEventListener("click", () => {
+    const store = getActiveStore();
+    const p1 = { ...createEmptyProduct(1), name: "ABC", changeDate: "2026-08-12", oldRoas: "7", newRoas: "8", acceleration: "On" };
+    const p2 = {
+      ...createEmptyProduct(2),
+      name: "DEF",
+      changeDate: "2026-08-12",
+      oldRoas: "10",
+      newRoas: "11",
+      acceleration: "Off",
+      modalBeforeAmount: "90000",
+      modalAfterAmount: "100000",
+    };
+    store.products = [p1, p2];
+    session.state.activeProductId = p1.id;
+    renderProductsTable();
+    renderPerformanceSection();
+    renderResultsTable();
+    scheduleSaveState();
+  });
+
+  el("productsTbody").addEventListener("input", (e) => {
+    const tr = e.target.closest("tr");
+    if (!tr) return;
+    const prod = getActiveStore().products.find((p) => p.id === tr.dataset.pid);
+    if (!prod) return;
+    prod.name = tr.querySelector(".p-name").value;
+    prod.changeDate = tr.querySelector(".p-date").value;
+    prod.oldRoas = tr.querySelector(".p-old-roas").value;
+    prod.newRoas = tr.querySelector(".p-new-roas").value;
+    prod.acceleration = tr.querySelector(".p-accel").value;
+    prod.modalBeforeMode = tr.querySelector(".p-modal-before-mode").value;
+    prod.modalBeforeAmount = tr.querySelector(".p-modal-before-amt").value;
+    prod.modalAfterMode = tr.querySelector(".p-modal-after-mode").value;
+    prod.modalAfterAmount = tr.querySelector(".p-modal-after-amt").value;
+
+    tr.querySelector(".p-modal-before-amt").classList.toggle("hidden", prod.modalBeforeMode === "infinity");
+    tr.querySelector(".p-modal-after-amt").classList.toggle("hidden", prod.modalAfterMode === "infinity");
+
+    renderResultsTable();
+    scheduleSaveState();
+  });
+
+  el("productsTbody").addEventListener("change", (e) => {
+    el("productsTbody").dispatchEvent(new Event("input", { bubbles: true }));
+    renderPerformanceSection();
+  });
+
+  el("productsTbody").addEventListener("click", (e) => {
+    if (!e.target.classList.contains("p-delete")) return;
+    const tr = e.target.closest("tr");
+    const store = getActiveStore();
+    store.products = store.products.filter((p) => p.id !== tr.dataset.pid);
+    session.state.activeProductId = store.products[0]?.id || "";
+    renderProductsTable();
+    renderPerformanceSection();
+    renderResultsTable();
+    scheduleSaveState();
+  });
+
+  // D. Performa iklan
+  el("perfProductSelect").addEventListener("change", (e) => {
+    session.state.activeProductId = e.target.value;
+    renderPerformanceSection();
+  });
+
+  el("autoDatesBtn").addEventListener("click", () => {
+    const prod = getActiveProduct();
+    if (!prod || !prod.changeDate) return alert("Isi tanggal perubahan produk di bagian C dulu.");
+    const base = new Date(`${prod.changeDate}T00:00:00`);
+    const shift = (d) => {
+      const dt = new Date(base);
+      dt.setDate(dt.getDate() + d);
+      return dt.toISOString().slice(0, 10);
+    };
+    prod.periods.before.startDate = shift(-7);
+    prod.periods.before.endDate = shift(-1);
+    prod.periods.transition.startDate = shift(0);
+    prod.periods.transition.endDate = shift(0);
+    prod.periods.learning.startDate = shift(1);
+    prod.periods.learning.endDate = shift(7);
+    prod.periods.after.startDate = shift(8);
+    prod.periods.after.endDate = shift(14);
+    renderPerformanceSection();
+    scheduleSaveState();
+  });
+
+  el("periodsGrid").addEventListener("change", async (e) => {
+    const card = e.target.closest(".period-card");
+    const prod = getActiveProduct();
+    if (!card || !prod) return;
+    const pd = prod.periods[card.dataset.period];
+
+    if (e.target.classList.contains("pd-file")) {
+      const file = e.target.files?.[0];
       if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        screenshotPreviews[pKey] = String(reader.result || '');
-        renderPeriodsGrid();
-      };
-      reader.readAsDataURL(file);
-    });
-  });
-
-  grid.querySelectorAll('.period-input').forEach((input) => {
-    input.addEventListener('input', (e) => {
-      const pKey = e.target.dataset.period;
-      const mKey = e.target.dataset.metric;
-      storeState.metricsByProduct[selectedProductId][pKey][mKey] = e.target.value;
-      saveLocal();
-      renderDiagnosis();
-    });
-  });
-}
-
-function renderDiagnosis() {
-  const container = document.getElementById('diagnosisList');
-  if (!container) return;
-  container.innerHTML = '';
-
-  storeState.products.forEach((prod) => {
-    const m = ensureProductMetrics(prod.id);
-    const p1Roas = parseFloat(m.p1?.roas) || 0;
-    const p4Roas = parseFloat(m.p4?.roas) || 0;
-    const p1Spend = parseFloat(m.p1?.spend) || 0;
-    const p4Spend = parseFloat(m.p4?.spend) || 0;
-
-    let note = 'Data periode belum lengkap untuk diagnosa.';
-    if (p1Roas > 0 && p4Roas > 0) {
-      if (p4Roas >= p1Roas && p4Spend >= p1Spend) {
-        note = 'Performa positif: ROAS terjaga/naik saat spend stabil atau meningkat.';
-      } else if (p4Roas < p1Roas * 0.85) {
-        note = 'Perlu evaluasi: ROAS turun cukup signifikan setelah fase learning; cek target/modal/kompetisi.';
-      } else {
-        note = 'Stabil: ROAS relatif seimbang dibanding sebelum transisi.';
+      if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+        alert("Format harus JPG, JPEG, atau PNG.");
+        e.target.value = "";
+        return;
       }
+      const dataUrl = await fileToDataUrl(file);
+      pd.imageData = dataUrl;
+      pd.imageName = file.name;
+      renderPerformanceSection();
+      scheduleSaveState();
+      return;
     }
 
-    const div = document.createElement('div');
-    div.className = 'diag-item';
-    div.innerHTML = `
-      <strong>${escapeHtml(prod.name || 'Produk')}</strong>
-      <div class="muted">ROAS Before: ${p1Roas || '-'} &rarr; ROAS After: ${p4Roas || '-'}</div>
-      <p style="margin:6px 0 0;font-size:13px;">${note}</p>
-    `;
-    container.appendChild(div);
+    syncPeriodInputs(card, pd);
+    renderResultsTable();
+    scheduleSaveState();
+  });
+
+  el("periodsGrid").addEventListener("click", async (e) => {
+    const card = e.target.closest(".period-card");
+    const prod = getActiveProduct();
+    if (!card || !prod) return;
+    const key = card.dataset.period;
+    const pd = prod.periods[key];
+
+    if (e.target.classList.contains("pd-clear-img")) {
+      pd.imageData = "";
+      pd.imageName = "";
+      pd.ocrNote = "";
+      renderPerformanceSection();
+      scheduleSaveState();
+      return;
+    }
+
+    if (e.target.classList.contains("pd-generate")) {
+      if (!pd.imageData) return alert("Lampiran screenshot JPG/JPEG/PNG belum ada.");
+      e.target.disabled = true;
+      e.target.textContent = "Membaca...";
+      try {
+        const res = await fetch("/.netlify/functions/ocr-screenshot", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ imageData: pd.imageData, period: key }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "OCR belum aktif di server.");
+        ["cost", "impressions", "clicks", "sold", "revenue"].forEach((field) => {
+          if (data[field] !== undefined && data[field] !== null) pd[field] = String(data[field]);
+        });
+        pd.ocrNote = `Terbaca otomatis dari ${pd.imageName || "screenshot"}.`;
+        renderPerformanceSection();
+        renderResultsTable();
+        scheduleSaveState();
+      } catch (err) {
+        pd.ocrNote = `Gagal Generate: ${err.message}. Isi angka secara manual.`;
+        renderPerformanceSection();
+      } finally {
+        e.target.disabled = false;
+        e.target.textContent = "Generate";
+      }
+    }
+  });
+
+  // F. Log
+  el("logsTextarea").addEventListener("input", (e) => {
+    getActiveStore().logs = e.target.value;
+    scheduleSaveState();
+  });
+
+  // Health Check
+  el("healthList").addEventListener("input", (e) => {
+    const row = e.target.closest(".health-item");
+    if (!row) return;
+    const aspect = row.dataset.aspect;
+    getActiveStore().health[aspect] = {
+      status: row.querySelector(".hc-status").value,
+      note: row.querySelector(".hc-note").value,
+    };
+    renderHealthTab();
+    renderMissingList();
+    scheduleSaveState();
+  });
+
+  // Export / Import
+  el("exportJsonBtn").addEventListener("click", () => {
+    const store = getActiveStore();
+    const blob = new Blob([JSON.stringify(store, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(store.name || "toko").toLowerCase().replace(/\s+/g, "-")}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  el("importJsonInput").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      importStoreObject(parsed);
+    } catch {
+      alert("File JSON tidak valid.");
+    }
+  });
+
+  el("toggleImportTextBtn").addEventListener("click", () => {
+    el("importTextBox").classList.toggle("hidden");
+  });
+
+  el("applyImportTextBtn").addEventListener("click", () => {
+    try {
+      const parsed = JSON.parse(el("importTextArea").value);
+      importStoreObject(parsed);
+      el("importTextBox").classList.add("hidden");
+    } catch {
+      alert("Teks JSON tidak valid.");
+    }
+  });
+
+  // Diagnosa
+  el("buildDiagBtn").addEventListener("click", () => {
+    const store = getActiveStore();
+    const lines = [
+      `Toko: ${store.name} (${store.periodLabel || "Periode belum diisi"})`,
+      `Jumlah produk: ${store.products.length}`,
+      `Pengaturan umum: Learning ${store.settings.learningMinDays}-${store.settings.learningMaxDays} hr, Stabil ±${store.settings.roasStablePct}%, After ${store.settings.afterEvalDays} hr`,
+      `Catatan log: ${store.logs || "-"}`,
+    ];
+    store.lastDiagnosis = lines.join("\n");
+    el("diagOutput").textContent = store.lastDiagnosis;
+    renderMissingList();
+    scheduleSaveState();
+  });
+
+  el("saveDiagTxtBtn").addEventListener("click", () => {
+    const text = el("diagOutput").textContent;
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "diagnosa-iklan.txt";
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  el("aiDiagBtn").addEventListener("click", () => {
+    alert("Analisa AI belum dihubungkan ke endpoint backend di build ini.");
   });
 }
 
-function fileInputToPayload(periodKey) {
-  const input = document.querySelector(`.period-file[data-period="${periodKey}"]`);
-  const file = input && input.files && input.files[0];
-  if (!file) return Promise.resolve(null);
+function syncPeriodInputs(card, pd) {
+  pd.startDate = card.querySelector(".pd-start").value;
+  pd.endDate = card.querySelector(".pd-end").value;
+  pd.cost = card.querySelector(".pd-cost").value;
+  pd.impressions = card.querySelector(".pd-imp").value;
+  pd.clicks = card.querySelector(".pd-clicks").value;
+  pd.sold = card.querySelector(".pd-sold").value;
+  pd.revenue = card.querySelector(".pd-rev").value;
+}
 
+function importStoreObject(parsed) {
+  const id = session.state.activeStoreId;
+  session.state.stores[id] = normalizeStore(parsed, id);
+  session.state.activeProductId = session.state.stores[id].products[0]?.id || "";
+  renderAll();
+  scheduleSaveState();
+}
+
+function fileToDataUrl(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => {
-      const raw = String(reader.result || '');
-      const base64 = raw.includes(',') ? raw.split(',')[1] : raw;
-      resolve({
-        period: periodKey,
-        fileName: file.name,
-        mediaType: file.type || 'image/png',
-        base64,
-      });
-    };
-    reader.onerror = () => reject(new Error(`Gagal membaca ${file.name}`));
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
     reader.readAsDataURL(file);
   });
 }
 
-async function handleGenerateAllScreenshots() {
-  const statusEl = document.getElementById('ocrStatus');
-  const btnEl = document.getElementById('btnGenerateAll');
-  const payloads = [];
-
-  for (const p of PERIOD_DEFS) {
-    const item = await fileInputToPayload(p.key);
-    if (item) payloads.push(item);
-  }
-
-  if (payloads.length === 0) {
-    statusEl.textContent = 'Pilih minimal 1 file screenshot pada periode 1-4 terlebih dahulu.';
-    return;
-  }
-
-  try {
-    btnEl.disabled = true;
-    statusEl.textContent = `Membaca ${payloads.length} screenshot sekaligus...`;
-
-    const res = await fetch('/.netlify/functions/read-screenshots', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Store-Username': activeSession.username,
-      },
-      body: JSON.stringify({ screenshots: payloads }),
-    });
-
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || 'Gagal membaca screenshot');
-
-    const extracted = json.results || {};
-    const prodMetrics = ensureProductMetrics(selectedProductId);
-
-    Object.entries(extracted).forEach(([pKey, vals]) => {
-      if (!prodMetrics[pKey] || !vals || typeof vals !== 'object') return;
-      METRIC_FIELDS.forEach((f) => {
-        if (vals[f.key] !== undefined && vals[f.key] !== null && vals[f.key] !== '') {
-          prodMetrics[pKey][f.key] = String(vals[f.key]);
-        }
-      });
-    });
-
-    saveLocal();
-    renderPeriodsGrid();
-    renderDiagnosis();
-    statusEl.textContent = 'Selesai membaca screenshot. Periksa kembali angka yang terisi lalu klik Simpan Data Toko.';
-  } catch (err) {
-    statusEl.textContent = `Error: ${err.message}`;
-  } finally {
-    btnEl.disabled = false;
-  }
-}
-
-function showDashboard(session) {
-  activeSession = session;
-  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-
-  document.getElementById('authView').classList.add('hidden');
-  document.getElementById('appShell').classList.remove('hidden');
-
-  document.getElementById('activeStoreName').textContent = session.storeName || session.username;
-  document.getElementById('activeStoreUser').textContent = `(@${session.username})`;
-
-  const localData = loadLocal();
-  if (localData && Array.isArray(localData.products) && localData.products.length > 0) {
-    storeState = localData;
-  } else {
-    storeState = createDefaultState();
-  }
-  renderAll();
-  syncCloudLoad().then(() => renderAll());
-}
-
-function showAuth() {
-  activeSession = null;
-  localStorage.removeItem(SESSION_KEY);
-  document.getElementById('appShell').classList.add('hidden');
-  document.getElementById('authView').classList.remove('hidden');
-}
-
 function escapeHtml(str) {
-  return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 function escapeAttr(str) {
-  return escapeHtml(str).replace(/'/g, '&#39;');
+  return escapeHtml(str).replace(/'/g, "&#39;");
 }
 
-document.addEventListener('DOMContentLoaded', () => {
-  const tabLogin = document.getElementById('tabLogin');
-  const tabRegister = document.getElementById('tabRegister');
-  const loginForm = document.getElementById('loginForm');
-  const registerForm = document.getElementById('registerForm');
-  const authStatus = document.getElementById('authStatus');
+async function enterApp(username, token) {
+  session.username = username;
+  session.token = token;
+  el("picBadge").textContent = `PIC: ${username}`;
+  el("authScreen").classList.add("hidden");
+  el("appShell").classList.remove("hidden");
 
-  tabLogin.addEventListener('click', () => {
-    tabLogin.classList.add('active');
-    tabRegister.classList.remove('active');
-    loginForm.classList.remove('hidden');
-    registerForm.classList.add('hidden');
-    authStatus.textContent = '';
-  });
-
-  tabRegister.addEventListener('click', () => {
-    tabRegister.classList.add('active');
-    tabLogin.classList.remove('active');
-    registerForm.classList.remove('hidden');
-    loginForm.classList.add('hidden');
-    authStatus.textContent = '';
-  });
-
-  loginForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    authStatus.textContent = 'Memeriksa akun toko...';
+  const backup = localStorage.getItem(`ads_tracker_backup_${username}`);
+  if (backup) {
     try {
-      const username = document.getElementById('loginUsername').value.trim();
-      const password = document.getElementById('loginPassword').value;
-      const res = await fetch('/.netlify/functions/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'login', username, password }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Login gagal');
-      authStatus.textContent = '';
-      showDashboard({ username: json.username, storeName: json.storeName });
-    } catch (err) {
-      authStatus.textContent = err.message;
-    }
-  });
-
-  registerForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    authStatus.textContent = 'Mendaftarkan toko baru...';
-    try {
-      const storeName = document.getElementById('regStoreName').value.trim();
-      const username = document.getElementById('regUsername').value.trim();
-      const password = document.getElementById('regPassword').value;
-      const res = await fetch('/.netlify/functions/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'register', storeName, username, password }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Pendaftaran gagal');
-      authStatus.textContent = '';
-      showDashboard({ username: json.username, storeName: json.storeName });
-    } catch (err) {
-      authStatus.textContent = err.message;
-    }
-  });
-
-  document.getElementById('btnLogout').addEventListener('click', showAuth);
-
-  document.querySelectorAll('.nav-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('.nav-btn').forEach((b) => b.classList.remove('active'));
-      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
-      btn.classList.add('active');
-      document.getElementById(btn.dataset.tab).classList.add('active');
-    });
-  });
-
-  document.getElementById('btnAddProduct').addEventListener('click', () => {
-    const id = `prod-${Date.now()}`;
-    storeState.products.push({
-      id,
-      name: `Produk ${storeState.products.length + 1}`,
-      date: '',
-      oldRoas: '',
-      newRoas: '',
-      accel: 'Off',
-      budgetBefore: '',
-      budgetAfter: '',
-    });
-    selectedProductId = id;
-    renderAll();
-    saveLocal();
-  });
-
-  document.getElementById('selectedProductSelect').addEventListener('change', (e) => {
-    selectedProductId = e.target.value;
-    renderPeriodsGrid();
-  });
-
-  document.getElementById('btnGenerateAll').addEventListener('click', handleGenerateAllScreenshots);
-
-  document.getElementById('btnSaveAll').addEventListener('click', async () => {
-    const fb = document.getElementById('saveFeedback');
-    fb.textContent = 'Menyimpan data toko...';
-    await syncCloudSave();
-    fb.textContent = 'Data toko tersimpan.';
-  });
-
-  document.getElementById('changePasswordForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const st = document.getElementById('changePassStatus');
-    st.textContent = 'Memperbarui password...';
-    try {
-      const oldPassword = document.getElementById('oldPassword').value;
-      const newPassword = document.getElementById('newPassword').value;
-      const res = await fetch('/.netlify/functions/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'change_password',
-          username: activeSession.username,
-          oldPassword,
-          newPassword,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Gagal ubah password');
-      document.getElementById('changePasswordForm').reset();
-      st.textContent = json.message || 'Password berhasil diperbarui.';
-    } catch (err) {
-      st.textContent = err.message;
-    }
-  });
-
-  try {
-    const saved = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
-    if (saved && saved.username) {
-      showDashboard(saved);
-    }
-  } catch {
-    showAuth();
+      session.state = normalizeAccountState(JSON.parse(backup));
+    } catch {}
   }
-});
+  await loadRemoteState();
+  renderAll();
+}
+
+bindEvents();
