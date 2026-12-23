@@ -41,6 +41,9 @@ function createEmptyPeriod() {
     imageData: "",
     imageName: "",
     ocrNote: "",
+    sheetName: "",
+    sheetSummary: "",
+    sheetRows: [],
   };
 }
 
@@ -188,6 +191,24 @@ async function handleAuth(mode, username, password) {
   return data;
 }
 
+function enterApp(username, token = "") {
+  session.username = username;
+  session.token = token;
+  const backupRaw = localStorage.getItem(`ads_tracker_backup_${username}`);
+  if (backupRaw) {
+    try {
+      session.state = normalizeAccountState(JSON.parse(backupRaw));
+    } catch {
+      // abaikan backup rusak
+    }
+  }
+  el("authScreen").classList.add("hidden");
+  el("appShell").classList.remove("hidden");
+  if (el("activeUserBadge")) el("activeUserBadge").textContent = username;
+  renderAll();
+  loadRemoteState().then(() => renderAll());
+}
+
 async function loadRemoteState() {
   el("storageStatus").textContent = "Memuat data toko...";
   const res = await fetch("/.netlify/functions/state", {
@@ -212,7 +233,9 @@ async function loadRemoteState() {
 }
 
 function scheduleSaveState() {
-  localStorage.setItem(`ads_tracker_backup_${session.username}`, JSON.stringify(session.state));
+  if (session.username) {
+    localStorage.setItem(`ads_tracker_backup_${session.username}`, JSON.stringify(session.state));
+  }
   clearTimeout(session.saveTimer);
   session.saveTimer = setTimeout(async () => {
     try {
@@ -246,7 +269,6 @@ function renderAll() {
   el("storeNameInput").value = store.name;
   el("storePeriodInput").value = store.periodLabel;
 
-  // B. Pengaturan umum (khusus toko aktif)
   el("setLearningMin").value = store.settings.learningMinDays;
   el("setLearningMax").value = store.settings.learningMaxDays;
   el("setRoasStable").value = store.settings.roasStablePct;
@@ -356,6 +378,15 @@ function renderPerformanceSection() {
           ${pd.imageData ? `<button type="button" class="btn danger small-btn pd-clear-img">Hapus gambar</button>` : ""}
         </div>
         ${pd.ocrNote ? `<div class="muted small">${escapeHtml(pd.ocrNote)}</div>` : ""}
+        <label>
+          Upload performa produk (CSV/Excel)
+          <input type="file" class="pd-sheet" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" />
+        </label>
+        ${
+          pd.sheetName
+            ? `<div class="muted small">File: <strong>${escapeHtml(pd.sheetName)}</strong> — ${escapeHtml(pd.sheetSummary)} <button type="button" class="btn danger small-btn pd-clear-sheet">Hapus</button></div>`
+            : ""
+        }
         <label>Biaya Iklan <input type="number" class="pd-cost" value="${escapeAttr(pd.cost)}" /></label>
         <label>Iklan Dilihat <input type="number" class="pd-imp" value="${escapeAttr(pd.impressions)}" /></label>
         <label>Jumlah Klik <input type="number" class="pd-clicks" value="${escapeAttr(pd.clicks)}" /></label>
@@ -405,10 +436,11 @@ function renderResultsTable() {
             : "Tidak"
           : "—";
 
-      const dropFactor =
-        p.acceleration === "On"
-          ? (100 - st.accelTargetDropPct) / 100
-          : (100 - st.roasDropTolerancePct) / 100;
+      const oldTarget = Number(p.oldRoas) || 0;
+      const newTarget = Number(p.newRoas) || 0;
+      const targetRatio = oldTarget > 0 && newTarget > 0 ? Math.min(1, newTarget / oldTarget) : 1;
+      const tolerancePct = p.acceleration === "On" ? st.accelTargetDropPct : st.roasDropTolerancePct;
+      const dropFactor = targetRatio * (1 - tolerancePct / 100);
       const lowerBound = roasBefore > 0 ? (roasBefore * dropFactor).toFixed(2) : "—";
 
       const salesPerDayBefore = ((Number(b.revenue) || 0) / 7).toFixed(0);
@@ -441,18 +473,21 @@ function renderResultsTable() {
     .join("");
 }
 
-function renderHealthTab() {
+function renderHealthSummaryOnly() {
   const store = getActiveStore();
   const counts = { Aman: 0, "Perlu perhatian": 0, Bermasalah: 0, "Belum dicek": 0 };
   HEALTH_ASPECTS.forEach((aspect) => {
     const status = store.health[aspect]?.status || "Belum dicek";
     counts[status] = (counts[status] || 0) + 1;
   });
-
   el("healthSummary").innerHTML = Object.entries(counts)
     .map(([k, v]) => `<span class="pill">${k}: ${v}</span>`)
     .join("");
+}
 
+function renderHealthTab() {
+  const store = getActiveStore();
+  renderHealthSummaryOnly();
   el("healthList").innerHTML = HEALTH_ASPECTS.map((aspect) => {
     const item = store.health[aspect] || { status: "Belum dicek", note: "" };
     return `
@@ -490,6 +525,28 @@ function renderMissingList() {
   el("missingList").innerHTML = missing.length
     ? missing.map((m) => `<li>${escapeHtml(m)}</li>`).join("")
     : `<li>Semua data utama sudah lengkap.</li>`;
+}
+
+function parseIndoNumber(val) {
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+  const s = String(val ?? "").trim();
+  if (!s) return 0;
+  const cleaned = s.replace(/[^\d.,-]/g, "");
+  if (!cleaned) return 0;
+  if (cleaned.includes(",") && cleaned.includes(".")) {
+    return Number(cleaned.replace(/\./g, "").replace(",", ".")) || 0;
+  }
+  if (cleaned.includes(".")) {
+    const parts = cleaned.split(".");
+    if (parts[parts.length - 1].length === 3) {
+      return Number(cleaned.replace(/\./g, "")) || 0;
+    }
+    return Number(cleaned) || 0;
+  }
+  if (cleaned.includes(",")) {
+    return Number(cleaned.replace(",", ".")) || 0;
+  }
+  return Number(cleaned) || 0;
 }
 
 // --- EVENTS ---
@@ -722,6 +779,7 @@ function bindEvents() {
     const prod = getActiveProduct();
     if (!card || !prod) return;
     const pd = prod.periods[card.dataset.period];
+    if (!pd) return;
 
     if (e.target.classList.contains("pd-file")) {
       const file = e.target.files?.[0];
@@ -739,6 +797,59 @@ function bindEvents() {
       return;
     }
 
+    if (e.target.classList.contains("pd-sheet")) {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const ext = file.name.split(".").pop().toLowerCase();
+        if (!["csv", "xlsx", "xls"].includes(ext)) {
+          alert("Format harus CSV, XLSX, atau XLS.");
+          e.target.value = "";
+          return;
+        }
+        if (typeof XLSX === "undefined") {
+          alert("Library Excel (SheetJS) belum termuat.");
+          return;
+        }
+
+        const buffer = await file.arrayBuffer();
+        const wb = XLSX.read(buffer, { type: "array" });
+        const firstSheet = wb.Sheets[wb.SheetNames[0]];
+        const rows = XLSX.utils.sheet_to_json(firstSheet, { defval: "" });
+
+        pd.sheetName = file.name;
+        pd.sheetSummary = `${rows.length} baris terbaca (${wb.SheetNames[0]})`;
+        pd.sheetRows = rows.slice(0, 50);
+
+        const sumCol = (keys) =>
+          rows.reduce((acc, r) => {
+            const foundKey = Object.keys(r).find((k) =>
+              keys.some((kw) => k.toLowerCase().includes(kw))
+            );
+            return acc + (foundKey ? parseIndoNumber(r[foundKey]) : 0);
+          }, 0);
+
+        const cost = sumCol(["biaya", "cost"]);
+        const imp = sumCol(["dilihat", "impression"]);
+        const clicks = sumCol(["klik", "click"]);
+        const sold = sumCol(["terjual", "sold", "konversi"]);
+        const rev = sumCol(["penjualan", "omzet", "gmv", "revenue"]);
+
+        if (cost > 0 && !pd.cost) pd.cost = String(Math.round(cost));
+        if (imp > 0 && !pd.impressions) pd.impressions = String(Math.round(imp));
+        if (clicks > 0 && !pd.clicks) pd.clicks = String(Math.round(clicks));
+        if (sold > 0 && !pd.sold) pd.sold = String(Math.round(sold));
+        if (rev > 0 && !pd.revenue) pd.revenue = String(Math.round(rev));
+
+        renderPerformanceSection();
+        renderResultsTable();
+        scheduleSaveState();
+      } catch (err) {
+        alert("Gagal membaca file CSV/Excel: " + err.message);
+      }
+      return;
+    }
+
     syncPeriodInputs(card, pd);
     renderResultsTable();
     scheduleSaveState();
@@ -750,6 +861,16 @@ function bindEvents() {
     if (!card || !prod) return;
     const key = card.dataset.period;
     const pd = prod.periods[key];
+    if (!pd) return;
+
+    if (e.target.classList.contains("pd-clear-sheet")) {
+      pd.sheetName = "";
+      pd.sheetSummary = "";
+      pd.sheetRows = [];
+      renderPerformanceSection();
+      scheduleSaveState();
+      return;
+    }
 
     if (e.target.classList.contains("pd-clear-img")) {
       pd.imageData = "";
@@ -795,16 +916,28 @@ function bindEvents() {
     scheduleSaveState();
   });
 
-  // Health Check
+  // Health Check (tanpa re-render penuh saat mengetik catatan)
   el("healthList").addEventListener("input", (e) => {
+    if (!e.target.classList.contains("hc-note")) return;
     const row = e.target.closest(".health-item");
     if (!row) return;
     const aspect = row.dataset.aspect;
+    const current = getActiveStore().health[aspect] || { status: "Belum dicek", note: "" };
+    getActiveStore().health[aspect] = { status: current.status, note: e.target.value };
+    scheduleSaveState();
+  });
+
+  el("healthList").addEventListener("change", (e) => {
+    if (!e.target.classList.contains("hc-status")) return;
+    const row = e.target.closest(".health-item");
+    if (!row) return;
+    const aspect = row.dataset.aspect;
+    const current = getActiveStore().health[aspect] || { status: "Belum dicek", note: "" };
     getActiveStore().health[aspect] = {
-      status: row.querySelector(".hc-status").value,
-      note: row.querySelector(".hc-note").value,
+      status: e.target.value,
+      note: row.querySelector(".hc-note")?.value ?? current.note,
     };
-    renderHealthTab();
+    renderHealthSummaryOnly();
     renderMissingList();
     scheduleSaveState();
   });
@@ -872,8 +1005,60 @@ function bindEvents() {
     URL.revokeObjectURL(url);
   });
 
-  el("aiDiagBtn").addEventListener("click", () => {
-    alert("Analisa AI belum dihubungkan ke endpoint backend di build ini.");
+  el("aiDiagBtn").addEventListener("click", async () => {
+    const store = getActiveStore();
+    const btn = el("aiDiagBtn");
+    btn.disabled = true;
+    btn.textContent = "Menganalisa...";
+    try {
+      const payload = {
+        storeName: store.name,
+        periodLabel: store.periodLabel,
+        settings: store.settings,
+        health: store.health,
+        logs: store.logs,
+        products: store.products.map((p) => ({
+          name: p.name,
+          changeDate: p.changeDate,
+          oldRoas: p.oldRoas,
+          newRoas: p.newRoas,
+          acceleration: p.acceleration,
+          periods: Object.fromEntries(
+            Object.entries(p.periods || {}).map(([k, pd]) => [
+              k,
+              {
+                startDate: pd.startDate,
+                endDate: pd.endDate,
+                cost: pd.cost,
+                impressions: pd.impressions,
+                clicks: pd.clicks,
+                sold: pd.sold,
+                revenue: pd.revenue,
+                sheetName: pd.sheetName,
+                sheetSummary: pd.sheetSummary,
+                sheetRowsSample: (pd.sheetRows || []).slice(0, 15),
+              },
+            ])
+          ),
+        })),
+      };
+
+      const res = await fetch("/.netlify/functions/diagnose-claude", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ payload }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Gagal analisa Claude (${res.status})`);
+      store.lastDiagnosis = data.diagnosis || "Tidak ada teks diagnosa.";
+      el("diagOutput").textContent = store.lastDiagnosis;
+      scheduleSaveState();
+    } catch (err) {
+      alert(`Gagal analisa Claude: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Analisa dengan Claude";
+    }
   });
 }
 
@@ -914,23 +1099,6 @@ function escapeHtml(str) {
 
 function escapeAttr(str) {
   return escapeHtml(str).replace(/'/g, "&#39;");
-}
-
-async function enterApp(username, token) {
-  session.username = username;
-  session.token = token;
-  el("picBadge").textContent = `PIC: ${username}`;
-  el("authScreen").classList.add("hidden");
-  el("appShell").classList.remove("hidden");
-
-  const backup = localStorage.getItem(`ads_tracker_backup_${username}`);
-  if (backup) {
-    try {
-      session.state = normalizeAccountState(JSON.parse(backup));
-    } catch {}
-  }
-  await loadRemoteState();
-  renderAll();
 }
 
 bindEvents();
