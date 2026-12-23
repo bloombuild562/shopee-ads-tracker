@@ -1,122 +1,167 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="id">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Tracking &amp; Diagnosa Iklan per Toko</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css" />
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tools Rekap, Store Health Check &amp; Diagnosa Iklan</title>
+  <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <!-- LAYAR LOGIN & DAFTAR TOKO (SPLIT-SCREEN) -->
-  <section id="authView" class="auth-shell">
-    <div class="auth-hero">
-      <span class="brand-badge">SHOPEE ADS TRACKER</span>
-      <h1 class="hero-title">Tracking &amp; Diagnosa Iklan per Toko</h1>
-      <p class="hero-subtitle">
-        Pantau perubahan setting, fase transisi, learning, dan evaluasi performa iklan setiap toko dalam satu ruang kerja terpisah.
-      </p>
-      <div class="feature-grid">
-        <div class="feature-box accent-green">
-          <h4>1 Toko = 1 Akun</h4>
-          <p>Data produk, riwayat perubahan, dan metrik terpisah dan tidak tercampur.</p>
-        </div>
-        <div class="feature-box accent-pink">
-          <h4>4 Periode Iklan</h4>
-          <p>Before, Transisi, Learning, dan After lengkap dengan 1-klik baca screenshot.</p>
-        </div>
-        <div class="feature-box">
-          <h4>Ubah Sandi Mandiri</h4>
-          <p>Setiap akun toko dapat memperbarui password kapan saja.</p>
-        </div>
-        <div class="feature-box">
-          <h4>Sinkronisasi Cloud</h4>
-          <p>Tersimpan di Netlify Blobs dan cadangan lokal browser.</p>
-        </div>
-      </div>
-    </div>
-
+  <!-- HALAMAN AWAL: LOGIN & DAFTAR PIC -->
+  <section id="authScreen" class="auth-shell">
     <div class="auth-card">
-      <span class="brand-badge">PORTAL AKUN TOKO</span>
-      <h2 class="auth-card-title">Masuk ke Dashboard Toko</h2>
-      <p class="auth-card-desc">Gunakan username &amp; password toko, atau daftarkan toko baru.</p>
+      <div class="auth-head">
+        <h1>Shopee Ads Tracker</h1>
+        <p class="muted">Masuk sebagai PIC untuk mengelola data &amp; pengaturan per toko.</p>
+      </div>
 
       <div class="auth-tabs" role="tablist">
-        <button type="button" id="tabLogin" class="auth-tab active">Login Toko</button>
-        <button type="button" id="tabRegister" class="auth-tab">Daftar Toko</button>
+        <button type="button" class="tab-btn active" data-auth-tab="login">Login</button>
+        <button type="button" class="tab-btn" data-auth-tab="register">Daftar</button>
       </div>
 
-      <form id="loginForm">
-        <div class="field">
-          <label for="loginUsername">Username Toko</label>
-          <input id="loginUsername" type="text" placeholder="contoh: tokoku.id" autocomplete="username" required />
-        </div>
-        <div class="field">
-          <label for="loginPassword">Password Toko</label>
-          <input id="loginPassword" type="password" placeholder="Masukkan password toko..." autocomplete="current-password" required />
-        </div>
-        <button type="submit" class="btn-primary btn-full">Masuk ke Dashboard Toko &rarr;</button>
+      <form id="loginForm" class="auth-form">
+        <label>
+          Username PIC
+          <input type="text" id="loginUsername" autocomplete="username" required />
+        </label>
+        <label>
+          Password
+          <input type="password" id="loginPassword" autocomplete="current-password" required />
+        </label>
+        <button type="submit" class="btn primary">Masuk</button>
       </form>
 
-      <form id="registerForm" class="hidden">
-        <div class="field">
-          <label for="regStoreName">Nama Toko</label>
-          <input id="regStoreName" type="text" placeholder="contoh: Bakpia Joeara Official" required />
-        </div>
-        <div class="field">
-          <label for="regUsername">Username Login Toko</label>
-          <input id="regUsername" type="text" placeholder="huruf/angka/titik/strip, min. 3 karakter" required />
-        </div>
-        <div class="field">
-          <label for="regPassword">Password Toko</label>
-          <input id="regPassword" type="password" placeholder="minimal 6 karakter" required />
-        </div>
-        <button type="submit" class="btn-primary btn-full">Daftarkan Toko &amp; Masuk &rarr;</button>
+      <form id="registerForm" class="auth-form hidden">
+        <label>
+          Username PIC baru
+          <input type="text" id="regUsername" autocomplete="username" required />
+        </label>
+        <label>
+          Password
+          <input type="password" id="regPassword" autocomplete="new-password" minlength="6" required />
+        </label>
+        <button type="submit" class="btn primary">Daftar Akun</button>
       </form>
 
-      <p id="authStatus" class="status-text"></p>
+      <p id="authFeedback" class="feedback" role="status"></p>
     </div>
   </section>
 
-  <!-- DASHBOARD UTAMA SETELAH LOGIN -->
+  <!-- APLIKASI UTAMA -->
   <div id="appShell" class="app-shell hidden">
     <header class="topbar">
-      <div class="brand-group">
-        <div class="logo-mark">AD</div>
-        <div>
-          <h1 class="app-title">Tracking &amp; Diagnosa Iklan</h1>
-          <p class="app-subtitle">Shopee Ads &bull; Before / Transisi / Learning / After</p>
+      <div>
+        <h1>Tools Rekap, Store Health Check &amp; Diagnosa Iklan</h1>
+        <div class="period-pills">
+          <span class="pill">Before 7 hari</span>
+          <span class="pill">Transisi 1 hari</span>
+          <span class="pill">Learning 7 hari</span>
+          <span class="pill">After 7 hari</span>
         </div>
       </div>
 
       <div class="topbar-right">
-        <span id="syncBadge" class="pill pill-green">Siap</span>
-        <div class="store-chip">
-          <span class="store-chip-label">TOKO</span>
-          <strong id="activeStoreName">-</strong>
-          <span id="activeStoreUser" class="muted-inline"></span>
-        </div>
-        <button type="button" id="btnLogout" class="btn-danger">Keluar</button>
+        <label class="inline-field">
+          <span>Toko aktif</span>
+          <select id="headerStoreSelect"></select>
+        </label>
+        <span id="picBadge" class="badge"></span>
+        <span id="storageStatus" class="muted small"></span>
+        <button type="button" id="logoutBtn" class="btn ghost">Keluar</button>
       </div>
     </header>
 
-    <nav class="main-nav">
-      <button type="button" class="nav-btn active" data-tab="tab-performa">Perubahan &amp; Performa</button>
-      <button type="button" class="nav-btn" data-tab="tab-diagnosa">Diagnosa &amp; Ringkasan</button>
-      <button type="button" class="nav-btn" data-tab="tab-pengaturan">Pengaturan &amp; Sandi</button>
+    <nav class="main-tabs" role="tablist">
+      <button type="button" class="main-tab active" data-main-tab="rekap">Rekap &amp; Tracking</button>
+      <button type="button" class="main-tab" data-main-tab="health">Store Health Check</button>
+      <button type="button" class="main-tab" data-main-tab="diagnosa">Diagnosa</button>
     </nav>
 
-    <!-- TAB 1: PERUBAHAN & PERFORMA -->
-    <main id="tab-performa" class="tab-panel active">
-      <section class="card">
-        <div class="card-header-row">
+    <!-- TAB 1: REKAP & TRACKING -->
+    <main id="tab-rekap" class="tab-panel active">
+      <!-- A. TOKO -->
+      <section class="card" id="section-a-toko">
+        <div class="section-head">
           <div>
-            <h2>Daftar Produk &amp; Perubahan Setting</h2>
-            <p class="muted">Catat produk yang mengalami perubahan setting iklan untuk toko ini.</p>
+            <h2>A. Toko</h2>
+            <p class="muted">Tambah, hapus, dan atur nama toko serta periode analitik. Tiap toko punya data &amp; pengaturan terpisah.</p>
           </div>
-          <button type="button" id="btnAddProduct" class="btn-primary">+ Tambah Produk</button>
+          <div class="actions">
+            <button type="button" id="addStoreBtn" class="btn primary">+ Tambah toko</button>
+            <button type="button" id="deleteStoreBtn" class="btn danger">Hapus toko</button>
+          </div>
+        </div>
+
+        <div class="grid-3">
+          <label>
+            Pilih toko
+            <select id="storeSelect"></select>
+          </label>
+          <label>
+            Nama toko
+            <input type="text" id="storeNameInput" placeholder="Toko tanpa nama" />
+          </label>
+          <label>
+            Periode analitik
+            <input type="text" id="storePeriodInput" placeholder="Contoh: 31 Okt - 30 Nov" />
+          </label>
+        </div>
+      </section>
+
+      <!-- B. PENGATURAN UMUM -->
+      <section class="card" id="section-b-settings">
+        <div class="section-head">
+          <div>
+            <h2>B. Pengaturan umum</h2>
+            <p class="muted">Ambang yang dipakai rumus untuk toko aktif. Ubah bila standar tim berbeda.</p>
+          </div>
+          <button type="button" id="resetSettingsBtn" class="btn ghost">Kembalikan nilai awal</button>
+        </div>
+
+        <div class="grid-4">
+          <label>
+            Learning minimal (hari)
+            <input type="number" id="setLearningMin" min="1" step="1" />
+          </label>
+          <label>
+            Learning maksimal (hari)
+            <input type="number" id="setLearningMax" min="1" step="1" />
+          </label>
+          <label>
+            Batas ROAS stabil (± %)
+            <input type="number" id="setRoasStable" min="0" step="1" />
+          </label>
+          <label>
+            Hari After untuk evaluasi (hari)
+            <input type="number" id="setAfterDays" min="1" step="1" />
+          </label>
+          <label>
+            Target kenaikan penjualan/hari (%)
+            <input type="number" id="setSalesGrowthTarget" step="1" />
+          </label>
+          <label>
+            Toleransi penurunan ROAS (%)
+            <input type="number" id="setRoasDropTolerance" min="0" step="1" />
+          </label>
+          <label>
+            Penurunan target ROAS saat Akselerasi On (%)
+            <input type="number" id="setAccelDrop" min="0" step="1" />
+          </label>
+        </div>
+      </section>
+
+      <!-- C. DAFTAR PRODUK & PERUBAHAN SETTING -->
+      <section class="card" id="section-c-products">
+        <div class="section-head">
+          <div>
+            <h2>C. Daftar produk &amp; perubahan setting</h2>
+            <p class="muted">Nama produk boleh huruf/angka. Modal harian bisa Infinity (tak terbatas) atau nominal.</p>
+          </div>
+          <div class="actions">
+            <button type="button" id="addProductBtn" class="btn primary">+ Tambah baris</button>
+            <button type="button" id="fillSampleBtn" class="btn ghost">Isi data contoh</button>
+          </div>
         </div>
 
         <div class="table-wrap">
@@ -124,72 +169,134 @@
             <thead>
               <tr>
                 <th>Produk</th>
-                <th>Tgl Perubahan</th>
-                <th>ROAS Lama</th>
-                <th>ROAS Baru</th>
+                <th>Tgl perubahan</th>
+                <th>Target ROAS lama</th>
+                <th>Target ROAS baru</th>
                 <th>Akselerasi</th>
-                <th>Modal Harian Before</th>
-                <th>Modal Harian After</th>
+                <th>Modal harian Before</th>
+                <th>Modal harian After</th>
                 <th>Aksi</th>
               </tr>
             </thead>
-            <tbody id="productTableBody"></tbody>
+            <tbody id="productsTbody"></tbody>
           </table>
         </div>
       </section>
 
-      <section class="card">
-        <div class="card-header-row periods-head">
+      <!-- D. PERFORMA IKLAN -->
+      <section class="card" id="section-d-performance">
+        <div class="section-head">
           <div>
-            <h2>Input Performa Iklan (4 Periode)</h2>
-            <p class="muted">Pilih produk, lampirkan screenshot pada periode yang ada, lalu klik satu tombol untuk membaca semuanya.</p>
+            <h2>D. Performa iklan</h2>
+            <p class="muted">Lampiran screenshot mendukung JPG, JPEG, dan PNG. Klik Generate untuk membaca screenshot.</p>
           </div>
-          <div class="periods-controls">
-            <select id="selectedProductSelect" class="select-input"></select>
-            <button type="button" id="btnGenerateAll" class="btn-primary">Generate Semua Screenshot</button>
+          <div class="actions">
+            <label class="inline-field">
+              <span>Produk</span>
+              <select id="perfProductSelect"></select>
+            </label>
+            <button type="button" id="autoDatesBtn" class="btn ghost">Isi tanggal sesuai pola</button>
           </div>
         </div>
-        <p id="ocrStatus" class="status-text"></p>
 
         <div id="periodsGrid" class="periods-grid"></div>
+      </section>
 
-        <div class="card-footer-actions">
-          <button type="button" id="btnSaveAll" class="btn-primary">Simpan Data Toko</button>
-          <span id="saveFeedback" class="status-text"></span>
+      <!-- E. HASIL BEFORE VS AFTER -->
+      <section class="card" id="section-e-results">
+        <div class="section-head">
+          <div>
+            <h2>E. Hasil Before vs After</h2>
+            <p class="muted">Dihitung otomatis dari data 4 periode dan Pengaturan umum toko aktif.</p>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Produk</th>
+                <th>Tgl perubahan</th>
+                <th>Status learning</th>
+                <th>Hari After</th>
+                <th>ROAS Before</th>
+                <th>ROAS Learning</th>
+                <th>ROAS After</th>
+                <th>Stabil?</th>
+                <th>Batas bawah ROAS</th>
+                <th>Penjualan/hari Before</th>
+                <th>Penjualan/hari After</th>
+                <th>Kesimpulan</th>
+              </tr>
+            </thead>
+            <tbody id="resultsTbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- F. LOG PERUBAHAN LAIN -->
+      <section class="card" id="section-f-logs">
+        <h2>F. Log perubahan lain</h2>
+        <p class="muted">Catatan bebas (teks maupun angka), misalnya perubahan harga di tengah periode.</p>
+        <textarea id="logsTextarea" rows="4" placeholder="Tulis catatan perubahan di sini..."></textarea>
+      </section>
+
+      <!-- PINDAHKAN DATA -->
+      <section class="card" id="section-io">
+        <h2>Pindahkan data</h2>
+        <div class="actions">
+          <button type="button" id="exportJsonBtn" class="btn primary">Ekspor data (.json)</button>
+          <label class="btn ghost file-btn">
+            Impor dari file .json
+            <input type="file" id="importJsonInput" accept="application/json,.json" hidden />
+          </label>
+          <button type="button" id="toggleImportTextBtn" class="btn ghost">Impor dari teks</button>
+        </div>
+        <div id="importTextBox" class="import-text-box hidden">
+          <textarea id="importTextArea" rows="5" placeholder="Tempel JSON state toko di sini..."></textarea>
+          <button type="button" id="applyImportTextBtn" class="btn primary">Terapkan teks JSON</button>
         </div>
       </section>
     </main>
 
-    <!-- TAB 2: DIAGNOSA & RINGKASAN -->
-    <main id="tab-diagnosa" class="tab-panel">
+    <!-- TAB 2: STORE HEALTH CHECK -->
+    <main id="tab-health" class="tab-panel hidden">
       <section class="card">
-        <h2>Ringkasan &amp; Diagnosa Performa Produk</h2>
-        <p class="muted">Perbandingan metrik 4 periode berdasarkan data produk yang tersimpan di toko ini.</p>
-        <div id="diagnosisList" class="diag-list"></div>
+        <h2>Store Health Check</h2>
+        <div id="healthSummary" class="health-summary"></div>
+        <div id="healthList" class="health-list"></div>
       </section>
     </main>
 
-    <!-- TAB 3: PENGATURAN & SANDI -->
-    <main id="tab-pengaturan" class="tab-panel">
-      <section class="card narrow-card">
-        <h2>Ubah Sandi Toko</h2>
-        <p class="muted">Perbarui password login untuk akun toko yang sedang aktif.</p>
-        <form id="changePasswordForm">
-          <div class="field">
-            <label for="oldPassword">Password Lama</label>
-            <input id="oldPassword" type="password" required />
+    <!-- TAB 3: DIAGNOSA -->
+    <main id="tab-diagnosa" class="tab-panel hidden">
+      <section class="card">
+        <div class="section-head">
+          <div>
+            <h2>Diagnosa</h2>
+            <p class="muted">Ringkasan otomatis berdasarkan data toko aktif, 4 periode produk, dan Store Health Check.</p>
           </div>
-          <div class="field">
-            <label for="newPassword">Password Baru (min. 6 karakter)</label>
-            <input id="newPassword" type="password" minlength="6" required />
+          <div class="actions">
+            <button type="button" id="buildDiagBtn" class="btn primary">Buat diagnosa</button>
+            <button type="button" id="saveDiagTxtBtn" class="btn ghost">Simpan hasil (.txt)</button>
+            <button type="button" id="aiDiagBtn" class="btn ghost">Analisa dengan Claude</button>
           </div>
-          <button type="submit" class="btn-primary">Simpan Password Baru</button>
-        </form>
-        <p id="changePassStatus" class="status-text"></p>
+        </div>
+
+        <div class="diag-grid">
+          <div>
+            <h3>Hasil diagnosa</h3>
+            <pre id="diagOutput" class="diag-box">Klik "Buat diagnosa" untuk menghasilkan ringkasan.</pre>
+          </div>
+          <div>
+            <h3>Data yang masih kurang</h3>
+            <ul id="missingList" class="missing-list"></ul>
+          </div>
+        </div>
       </section>
     </main>
   </div>
 
-  <script src="app.js"></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>
