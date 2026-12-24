@@ -412,7 +412,181 @@ function renderResultsTable() {
     tbody.innerHTML = `<tr><td colspan="12" class="muted">Belum ada data produk untuk dievaluasi.</td></tr>`;
     return;
   }
+function calcPeriodDays(pd, fallbackDays) {
+  if (pd?.startDate && pd?.endDate) {
+    const start = new Date(`${pd.startDate}T00:00:00`);
+    const end = new Date(`${pd.endDate}T00:00:00`);
+    const diff = Math.round((end - start) / 86400000) + 1;
+    if (diff > 0) return diff;
+  }
+  return fallbackDays;
+}
 
+function fmtRp(num) {
+  if (num === null || Number.isNaN(num) || !Number.isFinite(num)) return "-";
+  return `Rp ${Math.round(num).toLocaleString("id-ID")}`;
+}
+
+function fmtPct(ratio) {
+  if (ratio === null || Number.isNaN(ratio) || !Number.isFinite(ratio)) return "-";
+  return `${(ratio * 100).toFixed(1)}%`;
+}
+
+function fmtDelta(beforeVal, afterVal) {
+  if (beforeVal === null || afterVal === null || !Number.isFinite(beforeVal) || !Number.isFinite(afterVal) || beforeVal === 0) {
+    return "-";
+  }
+  const delta = afterVal / beforeVal - 1;
+  const pct = (Math.abs(delta) * 100).toFixed(1);
+  if (delta > 0.0005) return `<span class="delta-up">▲ ${pct}%</span>`;
+  if (delta < -0.0005) return `<span class="delta-down">▼ ${pct}%</span>`;
+  return `0.0%`;
+}
+
+function getPhaseMetrics(pd, fallbackDays, modalMode, modalAmount) {
+  const days = calcPeriodDays(pd, fallbackDays);
+  const cost = Number(pd?.cost) || 0;
+  const imp = Number(pd?.impressions) || 0;
+  const clicks = Number(pd?.clicks) || 0;
+  const sold = Number(pd?.sold) || 0;
+  const rev = Number(pd?.revenue) || 0;
+  const hasData = cost > 0 || rev > 0 || imp > 0 || clicks > 0 || sold > 0;
+
+  const avgCost = hasData ? cost / days : null;
+  const avgRev = hasData ? rev / days : null;
+  const avgSold = hasData ? sold / days : null;
+  const roas = cost > 0 ? rev / cost : null;
+  const acos = rev > 0 ? cost / rev : null;
+  const ctr = imp > 0 ? clicks / imp : null;
+  const cpc = clicks > 0 ? cost / clicks : null;
+  const cvr = clicks > 0 ? sold / clicks : null;
+  const aov = sold > 0 ? rev / sold : null;
+  const cpo = sold > 0 ? cost / sold : null;
+
+  const modalNum = Number(modalAmount) || 0;
+  const absorption =
+    hasData && modalMode !== "infinity" && modalNum > 0
+      ? avgCost / modalNum
+      : null;
+
+  return {
+    days: hasData ? days : 0,
+    avgCost,
+    avgRev,
+    avgSold,
+    roas,
+    acos,
+    ctr,
+    cpc,
+    cvr,
+    aov,
+    cpo,
+    absorption,
+  };
+}
+
+function renderDetailBreakdown() {
+  const box = el("detailProductBreakdown");
+  if (!box) return;
+
+  const store = getActiveStore();
+  const prod = getActiveProduct();
+  if (!store || !prod) {
+    box.innerHTML = "";
+    return;
+  }
+
+  const st = store.settings;
+  const b = getPhaseMetrics(prod.periods.before, 7, prod.modalBeforeMode, prod.modalBeforeAmount);
+  const t = getPhaseMetrics(prod.periods.transition, 1, prod.modalAfterMode, prod.modalAfterAmount);
+  const l = getPhaseMetrics(prod.periods.learning, st.learningMinDays, prod.modalAfterMode, prod.modalAfterAmount);
+  const a = getPhaseMetrics(prod.periods.after, st.afterEvalDays, prod.modalAfterMode, prod.modalAfterAmount);
+
+  // Hitung kesimpulan sesuai aturan Excel
+  const oldTarget = Number(prod.oldRoas) || 0;
+  const newTarget = Number(prod.newRoas) || 0;
+  const targetRatio = oldTarget > 0 && newTarget > 0 ? Math.min(1, newTarget / oldTarget) : 1;
+  const tolPct = prod.acceleration === "On" ? st.accelTargetDropPct : st.roasDropTolerancePct;
+  const roasLowerBound = b.roas !== null ? b.roas * targetRatio * (1 - tolPct / 100) : null;
+  const salesTarget = b.avgRev !== null ? b.avgRev * (1 + st.salesGrowthTargetPct / 100) : null;
+
+  let conclusion = "Lengkapi data Before & After untuk kesimpulan otomatis.";
+  if (b.days > 0 && a.days > 0 && a.roas !== null && roasLowerBound !== null && salesTarget !== null) {
+    const roasOk = a.roas >= roasLowerBound;
+    const salesOk = a.avgRev >= salesTarget;
+    if (roasOk && salesOk) {
+      conclusion = "LANJUTKAN — penjualan naik sesuai target & ROAS aman";
+    } else if (salesOk && !roasOk) {
+      conclusion = "EVALUASI — penjualan naik, tapi ROAS turun melewati batas";
+    } else if (roasOk && !salesOk) {
+      conclusion = "EVALUASI — ROAS aman, tapi penjualan belum naik sesuai target";
+    } else {
+      conclusion = "KEMBALIKAN — penjualan tidak naik & ROAS turun";
+    }
+  }
+
+  const modalBeforeText = prod.modalBeforeMode === "infinity" ? "Tak Terbatas" : fmtRp(Number(prod.modalBeforeAmount) || 0);
+  const modalAfterText = prod.modalAfterMode === "infinity" ? "Tak Terbatas" : fmtRp(Number(prod.modalAfterAmount) || 0);
+
+  const rows = [
+    ["Jumlah hari data", b.days, t.days, l.days, a.days, ""],
+    ["Rata-rata biaya iklan / hari", fmtRp(b.avgCost), fmtRp(t.avgCost), fmtRp(l.avgCost), fmtRp(a.avgCost), fmtDelta(b.avgCost, a.avgCost)],
+    ["Rata-rata penjualan / hari", fmtRp(b.avgRev), fmtRp(t.avgRev), fmtRp(l.avgRev), fmtRp(a.avgRev), fmtDelta(b.avgRev, a.avgRev), true],
+    ["Rata-rata produk terjual / hari", b.avgSold !== null ? b.avgSold.toFixed(1) : "-", t.avgSold !== null ? t.avgSold.toFixed(1) : "-", l.avgSold !== null ? l.avgSold.toFixed(1) : "-", a.avgSold !== null ? a.avgSold.toFixed(1) : "-", fmtDelta(b.avgSold, a.avgSold)],
+    ["ROAS (total penjualan ÷ total biaya)", b.roas !== null ? b.roas.toFixed(2) : "-", t.roas !== null ? t.roas.toFixed(2) : "-", l.roas !== null ? l.roas.toFixed(2) : "-", a.roas !== null ? a.roas.toFixed(2) : "-", fmtDelta(b.roas, a.roas), true],
+    ["ACOS (biaya ÷ penjualan)", fmtPct(b.acos), fmtPct(t.acos), fmtPct(l.acos), fmtPct(a.acos), fmtDelta(b.acos, a.acos)],
+    ["CTR (klik ÷ iklan dilihat)", fmtPct(b.ctr), fmtPct(t.ctr), fmtPct(l.ctr), fmtPct(a.ctr), fmtDelta(b.ctr, a.ctr)],
+    ["CPC (Rp)", fmtRp(b.cpc), fmtRp(t.cpc), fmtRp(l.cpc), fmtRp(a.cpc), fmtDelta(b.cpc, a.cpc)],
+    ["CVR (produk terjual ÷ klik)", fmtPct(b.cvr), fmtPct(t.cvr), fmtPct(l.cvr), fmtPct(a.cvr), fmtDelta(b.cvr, a.cvr)],
+    ["Harga rata-rata / pcs", fmtRp(b.aov), fmtRp(t.aov), fmtRp(l.aov), fmtRp(a.aov), fmtDelta(b.aov, a.aov)],
+    ["Biaya per pesanan", fmtRp(b.cpo), fmtRp(t.cpo), fmtRp(l.cpo), fmtRp(a.cpo), fmtDelta(b.cpo, a.cpo)],
+    ["Serapan budget rata-rata", fmtPct(b.absorption), fmtPct(t.absorption), fmtPct(l.absorption), fmtPct(a.absorption), fmtDelta(b.absorption, a.absorption)],
+  ];
+
+  box.innerHTML = `
+    <div class="detail-breakdown-card">
+      <div class="detail-meta-grid">
+        <div><small>Produk aktif</small><strong>${escapeHtml(prod.name)}</strong></div>
+        <div><small>Tanggal perubahan</small><strong>${escapeHtml(prod.changeDate || "-")}</strong></div>
+        <div><small>Target ROAS (lama → baru)</small><strong>${escapeHtml(prod.oldRoas || "-")} → ${escapeHtml(prod.newRoas || "-")}</strong></div>
+        <div><small>Modal harian (Before → After)</small><strong>${modalBeforeText} → ${modalAfterText}</strong></div>
+        <div><small>Batas bawah ROAS / Target After</small><strong>${roasLowerBound !== null ? roasLowerBound.toFixed(2) : "-"} / ${salesTarget !== null ? fmtRp(salesTarget) : "-"}</strong></div>
+      </div>
+
+      <div style="overflow-x: auto;">
+        <table class="detail-table">
+          <thead>
+            <tr>
+              <th>Metrik</th>
+              <th>Before</th>
+              <th>Transisi</th>
+              <th>Learning</th>
+              <th>After</th>
+              <th>Δ After vs Before</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows
+              .map(
+                ([label, vb, vt, vl, va, delta, highlight]) => `
+                <tr class="${highlight ? "row-highlight" : ""}">
+                  <td>${label}</td>
+                  <td>${vb}</td>
+                  <td>${vt}</td>
+                  <td>${vl}</td>
+                  <td>${va}</td>
+                  <td>${delta}</td>
+                </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="detail-conclusion">KESIMPULAN: ${escapeHtml(conclusion)}</div>
+    </div>
+  `;
+}
   tbody.innerHTML = store.products
     .map((p) => {
       const b = p.periods.before;
@@ -1101,4 +1275,199 @@ function escapeAttr(str) {
   return escapeHtml(str).replace(/'/g, "&#39;");
 }
 
+// ===== DETAIL PRODUK BREAKDOWN (ALA EXCEL) =====
+function calcPeriodDays(pd, fallbackDays) {
+  if (pd?.startDate && pd?.endDate) {
+    const start = new Date(`${pd.startDate}T00:00:00`);
+    const end = new Date(`${pd.endDate}T00:00:00`);
+    const diff = Math.round((end - start) / 86400000) + 1;
+    if (diff > 0) return diff;
+  }
+  return fallbackDays;
+}
+
+function fmtRp(num) {
+  if (num === null || Number.isNaN(num) || !Number.isFinite(num)) return "-";
+  return `Rp ${Math.round(num).toLocaleString("id-ID")}`;
+}
+
+function fmtPct(ratio) {
+  if (ratio === null || Number.isNaN(ratio) || !Number.isFinite(ratio)) return "-";
+  return `${(ratio * 100).toFixed(1)}%`;
+}
+
+function fmtDelta(beforeVal, afterVal) {
+  if (
+    beforeVal === null ||
+    afterVal === null ||
+    !Number.isFinite(beforeVal) ||
+    !Number.isFinite(afterVal) ||
+    beforeVal === 0
+  ) {
+    return "-";
+  }
+  const delta = afterVal / beforeVal - 1;
+  const pct = (Math.abs(delta) * 100).toFixed(1);
+  if (delta > 0.0005) return `<span class="delta-up">▲ ${pct}%</span>`;
+  if (delta < -0.0005) return `<span class="delta-down">▼ ${pct}%</span>`;
+  return `0.0%`;
+}
+
+function getPhaseMetrics(pd, fallbackDays, modalMode, modalAmount) {
+  const days = calcPeriodDays(pd, fallbackDays);
+  const cost = Number(pd?.cost) || 0;
+  const imp = Number(pd?.impressions) || 0;
+  const clicks = Number(pd?.clicks) || 0;
+  const sold = Number(pd?.sold) || 0;
+  const rev = Number(pd?.revenue) || 0;
+  const hasData = cost > 0 || rev > 0 || imp > 0 || clicks > 0 || sold > 0;
+
+  const avgCost = hasData ? cost / days : null;
+  const avgRev = hasData ? rev / days : null;
+  const avgSold = hasData ? sold / days : null;
+  const roas = cost > 0 ? rev / cost : null;
+  const acos = rev > 0 ? cost / rev : null;
+  const ctr = imp > 0 ? clicks / imp : null;
+  const cpc = clicks > 0 ? cost / clicks : null;
+  const cvr = clicks > 0 ? sold / clicks : null;
+  const aov = sold > 0 ? rev / sold : null;
+  const cpo = sold > 0 ? cost / sold : null;
+
+  const modalNum = Number(modalAmount) || 0;
+  const absorption =
+    hasData && modalMode !== "infinity" && modalNum > 0
+      ? avgCost / modalNum
+      : null;
+
+  return {
+    days: hasData ? days : 0,
+    avgCost,
+    avgRev,
+    avgSold,
+    roas,
+    acos,
+    ctr,
+    cpc,
+    cvr,
+    aov,
+    cpo,
+    absorption,
+  };
+}
+
+function renderDetailBreakdown() {
+  const box = el("detailProductBreakdown");
+  if (!box) return;
+
+  const store = getActiveStore();
+  const prod = getActiveProduct();
+  if (!store || !prod) {
+    box.innerHTML = "";
+    return;
+  }
+
+  const st = store.settings;
+  const b = getPhaseMetrics(prod.periods.before, 7, prod.modalBeforeMode, prod.modalBeforeAmount);
+  const t = getPhaseMetrics(prod.periods.transition, 1, prod.modalAfterMode, prod.modalAfterAmount);
+  const l = getPhaseMetrics(prod.periods.learning, st.learningMinDays, prod.modalAfterMode, prod.modalAfterAmount);
+  const a = getPhaseMetrics(prod.periods.after, st.afterEvalDays, prod.modalAfterMode, prod.modalAfterAmount);
+
+  const oldTarget = Number(prod.oldRoas) || 0;
+  const newTarget = Number(prod.newRoas) || 0;
+  const targetRatio = oldTarget > 0 && newTarget > 0 ? Math.min(1, newTarget / oldTarget) : 1;
+  const tolPct = prod.acceleration === "On" ? st.accelTargetDropPct : st.roasDropTolerancePct;
+  const roasLowerBound = b.roas !== null ? b.roas * targetRatio * (1 - tolPct / 100) : null;
+  const salesTarget = b.avgRev !== null ? b.avgRev * (1 + st.salesGrowthTargetPct / 100) : null;
+
+  let conclusion = "Lengkapi data Before & After untuk kesimpulan otomatis.";
+  if (b.days > 0 && a.days > 0 && a.roas !== null && roasLowerBound !== null && salesTarget !== null) {
+    const roasOk = a.roas >= roasLowerBound;
+    const salesOk = a.avgRev >= salesTarget;
+    if (roasOk && salesOk) {
+      conclusion = "LANJUTKAN — penjualan naik sesuai target & ROAS aman";
+    } else if (salesOk && !roasOk) {
+      conclusion = "EVALUASI — penjualan naik, tapi ROAS turun melewati batas";
+    } else if (roasOk && !salesOk) {
+      conclusion = "EVALUASI — ROAS aman, tapi penjualan belum naik sesuai target";
+    } else {
+      conclusion = "KEMBALIKAN — penjualan tidak naik & ROAS turun";
+    }
+  }
+
+  const modalBeforeText = prod.modalBeforeMode === "infinity" ? "Tak Terbatas" : fmtRp(Number(prod.modalBeforeAmount) || 0);
+  const modalAfterText = prod.modalAfterMode === "infinity" ? "Tak Terbatas" : fmtRp(Number(prod.modalAfterAmount) || 0);
+
+  const rows = [
+    ["Jumlah hari data", b.days, t.days, l.days, a.days, ""],
+    ["Rata-rata biaya iklan / hari", fmtRp(b.avgCost), fmtRp(t.avgCost), fmtRp(l.avgCost), fmtRp(a.avgCost), fmtDelta(b.avgCost, a.avgCost)],
+    ["Rata-rata penjualan / hari", fmtRp(b.avgRev), fmtRp(t.avgRev), fmtRp(l.avgRev), fmtRp(a.avgRev), fmtDelta(b.avgRev, a.avgRev), true],
+    ["Rata-rata produk terjual / hari", b.avgSold !== null ? b.avgSold.toFixed(1) : "-", t.avgSold !== null ? t.avgSold.toFixed(1) : "-", l.avgSold !== null ? l.avgSold.toFixed(1) : "-", a.avgSold !== null ? a.avgSold.toFixed(1) : "-", fmtDelta(b.avgSold, a.avgSold)],
+    ["ROAS (total penjualan ÷ total biaya)", b.roas !== null ? b.roas.toFixed(2) : "-", t.roas !== null ? t.roas.toFixed(2) : "-", l.roas !== null ? l.roas.toFixed(2) : "-", a.roas !== null ? a.roas.toFixed(2) : "-", fmtDelta(b.roas, a.roas), true],
+    ["ACOS (biaya ÷ penjualan)", fmtPct(b.acos), fmtPct(t.acos), fmtPct(l.acos), fmtPct(a.acos), fmtDelta(b.acos, a.acos)],
+    ["CTR (klik ÷ iklan dilihat)", fmtPct(b.ctr), fmtPct(t.ctr), fmtPct(l.ctr), fmtPct(a.ctr), fmtDelta(b.ctr, a.ctr)],
+    ["CPC (Rp)", fmtRp(b.cpc), fmtRp(t.cpc), fmtRp(l.cpc), fmtRp(a.cpc), fmtDelta(b.cpc, a.cpc)],
+    ["CVR (produk terjual ÷ klik)", fmtPct(b.cvr), fmtPct(t.cvr), fmtPct(l.cvr), fmtPct(a.cvr), fmtDelta(b.cvr, a.cvr)],
+    ["Harga rata-rata / pcs", fmtRp(b.aov), fmtRp(t.aov), fmtRp(l.aov), fmtRp(a.aov), fmtDelta(b.aov, a.aov)],
+    ["Biaya per pesanan", fmtRp(b.cpo), fmtRp(t.cpo), fmtRp(l.cpo), fmtRp(a.cpo), fmtDelta(b.cpo, a.cpo)],
+    ["Serapan budget rata-rata", fmtPct(b.absorption), fmtPct(t.absorption), fmtPct(l.absorption), fmtPct(a.absorption), fmtDelta(b.absorption, a.absorption)],
+  ];
+
+  box.innerHTML = `
+    <div class="detail-breakdown-card">
+      <div class="detail-meta-grid">
+        <div><small>Produk aktif</small><strong>${escapeHtml(prod.name)}</strong></div>
+        <div><small>Tanggal perubahan</small><strong>${escapeHtml(prod.changeDate || "-")}</strong></div>
+        <div><small>Target ROAS (lama → baru)</small><strong>${escapeHtml(prod.oldRoas || "-")} → ${escapeHtml(prod.newRoas || "-")}</strong></div>
+        <div><small>Modal harian (Before → After)</small><strong>${modalBeforeText} → ${modalAfterText}</strong></div>
+        <div><small>Batas bawah ROAS / Target After</small><strong>${roasLowerBound !== null ? roasLowerBound.toFixed(2) : "-"} / ${salesTarget !== null ? fmtRp(salesTarget) : "-"}</strong></div>
+      </div>
+
+      <div style="overflow-x: auto;">
+        <table class="detail-table">
+          <thead>
+            <tr>
+              <th>Metrik</th>
+              <th>Before</th>
+              <th>Transisi</th>
+              <th>Learning</th>
+              <th>After</th>
+              <th>Δ After vs Before</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows
+              .map(
+                ([label, vb, vt, vl, va, delta, highlight]) => `
+                <tr class="${highlight ? "row-highlight" : ""}">
+                  <td>${label}</td>
+                  <td>${vb}</td>
+                  <td>${vt}</td>
+                  <td>${vl}</td>
+                  <td>${va}</td>
+                  <td>${delta}</td>
+                </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="detail-conclusion">KESIMPULAN: ${escapeHtml(conclusion)}</div>
+    </div>
+  `;
+}
+
+// Otomatis panggil renderDetailBreakdown() setiap renderResultsTable() jalan atau dropdown ganti
+if (typeof renderResultsTable === "function") {
+  const _origRenderResultsTable = renderResultsTable;
+  renderResultsTable = function () {
+    _origRenderResultsTable.apply(this, arguments);
+    renderDetailBreakdown();
+  };
+}
+
 bindEvents();
+setTimeout(() => {
+  renderDetailBreakdown();
+  el("perfProductSelect")?.addEventListener("change", () => setTimeout(renderDetailBreakdown, 0));
+}, 0);
