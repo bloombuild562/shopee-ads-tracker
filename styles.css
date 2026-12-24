@@ -211,3 +211,66 @@ input, select, textarea {
 @media (max-width: 768px) {
   .health-item { grid-template-columns: 1fr; }
 }
+.detail-breakdown-card {
+  border: 1px solid #d9e2ec;
+  border-radius: 10px;
+  padding: 16px;
+  background: #ffffff;
+}
+.detail-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  background: #1e3a5f;
+  color: #ffffff;
+  padding: 12px;
+  border-radius: 8px;
+  margin-bottom: 14px;
+  font-size: 13px;
+}
+.detail-meta-grid small {
+  display: block;
+  opacity: 0.8;
+  font-size: 11px;
+}
+.detail-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.detail-table th,
+.detail-table td {
+  border: 1px solid #e2e8f0;
+  padding: 8px 10px;
+  text-align: right;
+}
+.detail-table th:first-child,
+.detail-table td:first-child {
+  text-align: left;
+  font-weight: 500;
+}
+.detail-table thead th {
+  background: #1e3a5f;
+  color: #ffffff;
+  text-align: center;
+}
+.detail-table tr.row-highlight td {
+  font-weight: 700;
+  background: #f8fafc;
+}
+.delta-up {
+  color: #15803d;
+  font-weight: 600;
+}
+.delta-down {
+  color: #b91c1c;
+  font-weight: 600;
+}
+.detail-conclusion {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f1f5f9;
+  font-weight: 700;
+  color: #0f172a;
+}
